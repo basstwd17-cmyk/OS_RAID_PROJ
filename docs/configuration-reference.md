@@ -201,3 +201,29 @@ The output parameters in the SSDDevice category contain values for:
 [8] J. S. Bucy et al., "The DiskSim Simulation Environment Version 4.0 Reference Manual", CMU Tech Rep. CMU-PDL-08-101, 2008.
 
 [9] Micron Technology, Inc., "Wear Leveling in NAND Flash Memory", Application Note AN1822, 2010.
+
+
+## Trace prefill and GC-no-space termination
+
+Trace_Read_Before_Write_Initialization is a boolean in Host_Parameter_Set,
+not Device_Parameter_Set. It defaults to false. For trace flows, enabling it
+scans the full trace, writes sectors first read before their first write, and
+drains initialization before the measured trace. Initialization counts, bytes and
+latency are excluded from host measurement; physical occupancy and wear remain.
+
+EndOfLife/EOL_Reason distinguishes NONE, WEAR_EOL and GC_NO_SPACE.
+Partial_Completion and Uncompleted_Host_Write_Requests identify incomplete runs.
+GC-no-space XML includes per-plane pool, reserve, candidate and deferred-write
+state. Exit code zero may represent a valid EOL result; inspect these fields
+before interpreting a simulation as fully completed.
+
+GC-no-space requires actual allocation failure, pending writes, zero eligible
+GREEDY victims, no recoverable NAND/TSU/mapping/barrier/migration work, and no
+events other than the SWANS timer. Neither one free block nor one failed victim
+search is sufficient. Foreground reserve and GC eligibility remain unchanged.
+Unsupported GC policies and unproven deadlocks remain inconclusive.
+
+OP and wear EOL are separate. The parser requires
+0 <= End_of_Life_Threshold < Overprovisioning_Ratio. The OP5% regressions use
+temporary wear EOL1%; this branch retains main's shipped geometry/OP/EOL defaults.
+Keep experimental settings in separate files.

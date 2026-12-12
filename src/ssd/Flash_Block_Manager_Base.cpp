@@ -1,3 +1,4 @@
+#include <limits>
 #include "Flash_Block_Manager.h"
 #include "Device_Lifecycle_Monitor.h"
 
@@ -127,6 +128,20 @@ namespace SSD_Components
 		Erase_transaction = NULL;
 	}
 
+    void Flash_Block_Manager_Base::Initialize_translation_page(stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& address)
+    {
+        // Initial mapping pages are simulator metadata, not submitted Programs.
+        // Allocate their real capacity/OOB location without creating in-flight I/O.
+        auto plane = Get_plane_bookkeeping_entry(address);
+        address.BlockID = plane->Translation_wf[stream_id]->BlockID;
+        address.PageID = plane->Translation_wf[stream_id]->Current_page_write_index++;
+        ++plane->Valid_pages_count;
+        --plane->Free_pages_count;
+        if (plane->Translation_wf[stream_id]->Current_page_write_index == pages_no_per_block)
+            plane->Translation_wf[stream_id] = plane->Get_a_free_block(stream_id, true);
+        plane->Check_bookkeeping_correctness(address);
+    }
+
 	Block_Pool_Slot_Type* PlaneBookKeepingType::Get_a_free_block(stream_id_type stream_id, bool for_mapping_data)
 	{
 		Block_Pool_Slot_Type* new_block = NULL;
@@ -189,19 +204,28 @@ namespace SSD_Components
 		return plane_record->Blocks[max_erased_block].Erase_count - plane_record->Blocks[min_erased_block].Erase_count;
 	}
 
-	flash_block_ID_type Flash_Block_Manager_Base::Get_coldest_block_id(const NVM::FlashMemory::Physical_Page_Address& plane_address)
-	{
-		unsigned int min_erased_block = 0;
-		PlaneBookKeepingType *plane_record = &plane_manager[plane_address.ChannelID][plane_address.ChipID][plane_address.DieID][plane_address.PlaneID];
-
-		for (unsigned int i = 1; i < block_no_per_plane; i++) {
-			if (plane_record->Blocks[i].Erase_count < plane_record->Blocks[min_erased_block].Erase_count) {
-				min_erased_block = i;
-			}
-		}
-		
-		return min_erased_block;
-	}
+    flash_block_ID_type Flash_Block_Manager_Base::Get_coldest_block_id(const NVM::FlashMemory::Physical_Page_Address& plane_address)
+    {
+        auto plane = Get_plane_bookkeeping_entry(plane_address);
+        flash_block_ID_type candidate = block_no_per_plane;
+        unsigned int minimum_erase = std::numeric_limits<unsigned int>::max();
+        for (flash_block_ID_type id = 0; id < block_no_per_plane; ++id)
+            minimum_erase = std::min(minimum_erase, plane->Blocks[id].Erase_count);
+        for (flash_block_ID_type id = 0; id < block_no_per_plane; ++id) {
+            const auto &block = plane->Blocks[id];
+            // Static WL moves allocated live data. An unowned/free block is not
+            // a cold-data victim and must never remain in both GC and Free pools.
+            if (block.Erase_count != minimum_erase || block.Is_bad || block.Stream_id >= total_concurrent_streams_no || block.Has_ongoing_gc_wl
+                || block.Ongoing_user_program_count || block.Current_page_write_index <= block.Invalid_page_count)
+                continue;
+            bool frontier = false;
+            for (unsigned sid = 0; sid < total_concurrent_streams_no; ++sid)
+                frontier |= &block == plane->Data_wf[sid] || &block == plane->GC_wf[sid] || &block == plane->Translation_wf[sid];
+            if (frontier || plane->Ongoing_erase_operations.count(id)) continue;
+            if (candidate == block_no_per_plane || block.Erase_count < plane->Blocks[candidate].Erase_count) candidate = id;
+        }
+        return candidate;
+    }
 
 	PlaneBookKeepingType* Flash_Block_Manager_Base::Get_plane_bookkeeping_entry(const NVM::FlashMemory::Physical_Page_Address& plane_address)
 	{

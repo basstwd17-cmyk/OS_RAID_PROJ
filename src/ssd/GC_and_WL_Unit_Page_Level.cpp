@@ -45,6 +45,7 @@ namespace SSD_Components
 		if (free_block_pool_size < block_pool_gc_threshold) {
 			flash_block_ID_type gc_candidate_block_id = block_no_per_plane;
 			PlaneBookKeepingType* pbke = block_manager->Get_plane_bookkeeping_entry(plane_address);
+			flash_block_ID_type greedy_scan_start = 0;
 			auto eligible = [&](flash_block_ID_type id, bool full, unsigned int invalid_min) {
 				return id < block_no_per_plane && is_safe_gc_wl_candidate(pbke, id)
 					&& pbke->Ongoing_erase_operations.count(id) == 0
@@ -60,7 +61,14 @@ namespace SSD_Components
 				case SSD_Components::GC_Block_Selection_Policy_Type::GREEDY://Find the set of blocks with maximum number of invalid pages and no free pages
 				{
 					gc_candidate_block_id = block_no_per_plane;
-					for (flash_block_ID_type block_id = 0; block_id < block_no_per_plane; block_id++) {
+					if (pbke->Has_last_greedy_victim) {
+						greedy_scan_start = pbke->Last_greedy_victim_block + 1;
+						if (greedy_scan_start == block_no_per_plane) greedy_scan_start = 0;
+					}
+					// Walk each block once without overflowing start + offset.
+					flash_block_ID_type block_id = greedy_scan_start;
+					for (unsigned int scanned = 0; scanned < block_no_per_plane; ++scanned,
+						block_id = block_id + 1 == block_no_per_plane ? 0 : block_id + 1) {
 						if (!eligible(block_id, true, 1)) {
 							continue;
 						}
@@ -193,6 +201,20 @@ namespace SSD_Components
 			block_manager->GC_WL_started(gc_candidate_address);
 			pbke->Ongoing_erase_operations.insert(gc_candidate_block_id);
 			address_mapping_unit->Set_barrier_for_accessing_physical_block(gc_candidate_address);//Lock the block, so no user request can intervene while the GC is progressing
+			if (block_selection_policy == GC_Block_Selection_Policy_Type::GREEDY) {
+				// Admission commits the victim even when NAND waits for a user read.
+				// All rejection paths above leave this plane's history unchanged.
+#ifdef MQSIM_GREEDY_GC_TRACE
+				std::cout << "[GREEDY_GC] SSD_ID=" << block_manager->device_id
+					<< " Channel=" << plane_address.ChannelID << " Chip=" << plane_address.ChipID
+					<< " Die=" << plane_address.DieID << " Plane=" << plane_address.PlaneID
+					<< " Previous=" << (pbke->Has_last_greedy_victim ? std::to_string(pbke->Last_greedy_victim_block) : "none")
+					<< " Start=" << greedy_scan_start << " Selected=" << gc_candidate_block_id
+					<< " Invalid=" << block->Invalid_page_count << std::endl;
+#endif
+				pbke->Last_greedy_victim_block = gc_candidate_block_id;
+				pbke->Has_last_greedy_victim = true;
+			}
 			
 			//If there are ongoing requests targeting the candidate block, the gc execution should be postponed
 			if (block_manager->Can_execute_gc_wl(gc_candidate_address)) {

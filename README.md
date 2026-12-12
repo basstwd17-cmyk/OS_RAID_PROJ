@@ -1,5 +1,10 @@
 # MQSim RAID0 + SWANS
 
+This branch integrates mapping publication consistency, GREEDY circular victim
+scanning, optional trace read-before-write initialization, and a distinct
+GC-no-space EOL reason. See [integration and validation](docs/mapping-prefill-gc-eol.md).
+For Windows UCRT64 Debug builds, use [BUILDING.md](BUILDING.md).
+
 **A research simulator for studying write distribution, data migration, and SSD wear across a RAID0 array.**
 
 This project extends [MQSim](https://github.com/CMU-SAFARI/MQSim), the FAST 2018 SSD simulator, with a host-side RAID0 controller and an optional SWANS placement/migration policy. Compare ordinary RAID0 with policies that redistribute writes and move logical zones between SSDs, while observing the underlying NAND activity.

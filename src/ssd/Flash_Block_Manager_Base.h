@@ -61,6 +61,10 @@ namespace SSD_Components
 		Block_Pool_Slot_Type** Translation_wf; //The write frontier blocks for translation GC pages
 		std::queue<flash_block_ID_type> Block_usage_history;//A fifo queue that keeps track of flash blocks based on their usage history
 		std::set<flash_block_ID_type> Ongoing_erase_operations;
+		// GREEDY history belongs to this plane and this SSD's block manager.
+		// The flag distinguishes the first scan from a real victim at Block 0.
+		flash_block_ID_type Last_greedy_victim_block = 0;
+		bool Has_last_greedy_victim = false;
 		Block_Pool_Slot_Type* Get_a_free_block(stream_id_type stream_id, bool for_mapping_data);
 		unsigned int Get_free_block_pool_size();
 		void Check_bookkeeping_correctness(const NVM::FlashMemory::Physical_Page_Address& plane_address);
@@ -84,6 +88,7 @@ namespace SSD_Components
 			unsigned int block_no_per_plane, unsigned int page_no_per_block, double overprovisioning_ratio,
 			bool bad_block_retirement_enabled, double end_of_life_threshold);
 		virtual ~Flash_Block_Manager_Base();
+        void Initialize_translation_page(stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& address);
 		virtual void Allocate_block_and_page_in_plane_for_user_write(const stream_id_type streamID, NVM::FlashMemory::Physical_Page_Address& address) = 0;
 		// Allocates initial read data without issuing a fictitious NAND program.
 		// Registers the pending read. Caller must publish mapping/metadata and

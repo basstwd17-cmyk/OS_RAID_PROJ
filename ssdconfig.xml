@@ -6,6 +6,7 @@
 		<SATA_Processing_Delay>400000</SATA_Processing_Delay>
 		<Enable_ResponseTime_Logging>false</Enable_ResponseTime_Logging>
 		<ResponseTime_Logging_Period_Length>1000000</ResponseTime_Logging_Period_Length>
+	<Trace_Read_Before_Write_Initialization>false</Trace_Read_Before_Write_Initialization>
 	</Host_Parameter_Set>
 	<Device_Parameter_Set>
 		<Seed>321</Seed>

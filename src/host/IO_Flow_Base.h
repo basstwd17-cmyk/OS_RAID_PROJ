@@ -58,6 +58,10 @@ namespace Host_Components
 		virtual void SATA_consume_io_request(Host_IO_Request* request);
 		LHA_type Get_start_lsa_on_device();
 		LHA_type Get_end_lsa_address_on_device();
+        uint64_t Generated_host_writes() const { return STAT_generated_write_request_count; }
+        uint64_t Completed_host_writes() const { return STAT_serviced_write_request_count; }
+        uint64_t Generated_host_reads() const { return STAT_generated_read_request_count; }
+        uint64_t Completed_host_reads() const { return STAT_serviced_read_request_count; }
 		uint32_t Get_generated_request_count();
 		uint32_t Get_serviced_request_count();//in microseconds
 		uint32_t Get_device_response_time();//in microseconds

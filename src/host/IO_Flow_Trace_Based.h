@@ -22,6 +22,9 @@ public:
 	void NVMe_consume_io_request(Completion_Queue_Entry *);
 	void SATA_consume_io_request(Host_IO_Request *);
 	void Start_simulation();
+	std::function<void(uint64_t, LHA_type, unsigned int, bool)> Initialization_scan_record;
+	std::function<void(uint64_t, uint64_t)> Initialization_scan_finished;
+	void Rebase_trace_start(sim_time_type offset);
 	void Validate_simulation_config();
 	void Execute_simulator_event(MQSimEngine::Sim_Event *);
 	void Get_statistics(Utils::Workload_Statistics &stats,

@@ -57,6 +57,7 @@ namespace SSD_Components
 		std::vector<MemoryTransactionServicedSignalHanderType> connected_user_memory_transaction_serviced_signal_handlers;
 		void broadcast_user_memory_transaction_serviced_signal(NVM_Transaction* transaction);
 
+		bool complete_trace_prefill(NVM_Transaction_Flash* transaction);
 		virtual void process_new_user_request(User_Request* user_request) = 0;
 
 		bool is_user_request_finished(const User_Request* user_request) { return (user_request->Transaction_list.size() == 0 && user_request->Sectors_serviced_from_cache == 0); }

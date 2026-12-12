@@ -1,4 +1,6 @@
 #include <stdexcept>
+#include <vector>
+#include <limits>
 #include "Engine.h"
 #include "../utils/Logical_Address_Partitioning_Unit.h"
 #include "../ssd/Device_Lifecycle_Monitor.h"
@@ -21,6 +23,10 @@ namespace MQSimEngine
 		_sim_time = 0;
 		stop = false;
 		started = false;
+        progress_failure_checker = std::function<bool()>(); executing_event = nullptr;
+        measurement_start = 0; initializing = false;
+        initialization_begin = std::function<void()>();
+        initialization_finish = std::function<void()>();
 		time_observer = std::function<void(sim_time_type)>();
 		Utils::Logical_Address_Partitioning_Unit::Reset();
 		SSD_Components::Device_Lifecycle_Monitor::Reset();
@@ -80,9 +86,43 @@ namespace MQSimEngine
 			obj->second->Start_simulation();
 		}
 		
+        if (initialization_begin) {
+            std::vector<Sim_Event*> held;
+            while (_EventList->Count) {
+                auto node = _EventList->Get_min_node();
+                for (auto event = node->FirstSimEvent; event;) {
+                    auto next = event->Next_event; event->Next_event = nullptr;
+                    held.push_back(event); event = next;
+                }
+                _EventList->Remove(node);
+            }
+            auto observer = time_observer;
+            time_observer = std::function<void(sim_time_type)>();
+            initializing = true;
+            initialization_begin();
+            Run_events();
+            if (stop || SSD_Components::Device_Lifecycle_Monitor::Has_reached_end_of_life())
+                throw std::runtime_error("Trace initialization did not finish before EOL");
+            measurement_start = _sim_time;
+            initialization_finish();
+            initializing = false;
+            time_observer = observer;
+            for (auto event : held) {
+                if (event->Fire_time > std::numeric_limits<sim_time_type>::max() - measurement_start)
+                    throw std::overflow_error("Trace initialization time overflow");
+                event->Fire_time += measurement_start;
+                _EventList->Insert_sim_event(event);
+            }
+        }
+        Run_events();
+    }
+
+    void Engine::Run_events()
+    {
 		Sim_Event* ev = NULL;
 		while (true) {
 			if (_EventList->Count == 0 || stop) {
+                if (!stop && !initializing && progress_failure_checker) progress_failure_checker();
 				break;
 			}
 
@@ -95,12 +135,14 @@ namespace MQSimEngine
 			_sim_time = ev->Fire_time;
 
 			while (ev != NULL) {
+                executing_event = ev;
 				if(!ev->Ignore) {
 					ev->Target_sim_object->Execute_simulator_event(ev);
 				}
 				Sim_Event* consumed_event = ev;
 				ev = ev->Next_event;
 				delete consumed_event;
+                executing_event = nullptr;
 				if (stop) {
 					// Do not execute other events that share the EOL timestamp.
 					while (ev != NULL) {
@@ -114,6 +156,19 @@ namespace MQSimEngine
 			_EventList->Remove(minNode);
 		}
 	}
+
+    bool Engine::Only_events_for(Sim_Object* target, int type) const
+    {
+        if (_EventList->Count == 0) return true;
+        // Conservatively veto multiple timestamps. They will drain normally.
+        if (_EventList->Count != 1) return false;
+        // FirstSimEvent can refer to an already consumed sibling while an
+        // event callback runs; use the live current event instead.
+        auto event = executing_event ? executing_event : _EventList->Get_min_node()->FirstSimEvent;
+        for (; event; event = event->Next_event)
+            if (!event->Ignore && (event->Target_sim_object != target || event->Type != type)) return false;
+        return true;
+    }
 
 	void Engine::Stop_simulation()
 	{

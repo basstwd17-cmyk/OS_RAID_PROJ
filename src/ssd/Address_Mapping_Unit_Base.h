@@ -11,6 +11,7 @@
 #include "Flash_Block_Manager_Base.h"
 
 #include <cstdint>
+#include "Device_Lifecycle_Monitor.h"
 
 namespace SSD_Components
 {
@@ -103,6 +104,9 @@ namespace SSD_Components
 		virtual NVM::FlashMemory::Physical_Page_Address Convert_ppa_to_address(const PPA_type ppa) = 0;
 		virtual void Convert_ppa_to_address(const PPA_type ppa, NVM::FlashMemory::Physical_Page_Address& address) = 0;
 		virtual PPA_type Convert_address_to_ppa(const NVM::FlashMemory::Physical_Page_Address& pageAddress) = 0;
+        // False means unsupported or potentially recoverable, never proven EOL.
+        virtual bool Collect_gc_no_space(std::vector<GC_No_Space_Diagnostic>&) const { return false; }
+		virtual uint64_t Pending_initialization_work() const { return 0; }
 		virtual Barrier_Statistics Get_barrier_statistics() const { return Barrier_Statistics(); }
 		virtual Free_Block_Pool_Statistics Get_free_block_pool_statistics() const { return Free_Block_Pool_Statistics(); }
 

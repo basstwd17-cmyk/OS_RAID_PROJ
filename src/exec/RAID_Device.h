@@ -2,6 +2,10 @@
 #define RAID_DEVICE_H
 
 #include <vector>
+#include <map>
+#include <tuple>
+#include <memory>
+#include "../host/IO_Flow_Trace_Based.h"
 #include <fstream>
 #include "../sim/Sim_Object.h"
 #include "../sim/Sim_Reporter.h"
@@ -28,6 +32,7 @@ public:
 	void Initialize_io_streams(const std::vector<Host_Components::IO_Flow_Base*>& io_flows,
 		Host_Components::SATA_HBA* sata_hba) override;
 	void Start_simulation();
+	void Configure_trace_prefill(const std::vector<Host_Components::IO_Flow_Base*>& flows);
 	void Configure_telemetry_output(const std::string& prefix);
 	void Validate_simulation_config();
 	void Execute_simulator_event(MQSimEngine::Sim_Event* event);
@@ -37,8 +42,12 @@ public:
 	page_status_type Find_NVM_subunit_access_bitmap(LHA_type lha) override;
 
 private:
+    bool Try_stop_for_gc_no_space();
+    void Report_gc_no_space_XML(Utils::XmlWriter&) const;
+    std::vector<Host_Components::IO_Flow_Base*> gc_no_space_flows;
 	struct SSD_Observation {
 		uint64_t Programs = 0, Erases = 0, Bad_blocks = 0, Host_bytes = 0, Programmed_bytes = 0;
+		uint64_t Valid_pages = 0, Free_pages = 0, Free_blocks = 0;
 		double Block_program_SD = 0, Block_erase_SD = 0;
 	};
 	struct Snapshot {
@@ -55,6 +64,31 @@ private:
 	Snapshot Capture_snapshot(sim_time_type time, bool detailed) const;
 	void Emit_snapshot(const std::string& event, uint64_t migration, const Snapshot& sample);
 	void Write_snapshot_XML(const std::string& tag, const Snapshot& sample, Utils::XmlWriter& xmlwriter) const;
+    using Prefill_Key = std::tuple<unsigned int, stream_id_type, LPA_type>;
+    struct Prefill_Scan {
+        std::map<Prefill_Key, page_status_type> Written;
+        std::map<Prefill_Key, std::map<unsigned, uint64_t>> First_reads;
+    };
+    struct Prefill_Write { Prefill_Key Key; page_status_type Mask; };
+    bool trace_prefill_enabled = false;
+    std::vector<Host_Components::IO_Flow_Trace_Based*> trace_prefill_flows;
+    std::map<Prefill_Key, page_status_type> trace_prefill_required;
+    std::vector<Prefill_Write> trace_prefill_writes;
+    uint64_t trace_prefill_file_requests = 0, trace_prefill_executable_requests = 0;
+    uint64_t trace_prefill_sectors = 0, trace_prefill_written_sectors = 0, trace_prefill_completed = 0;
+    uint64_t trace_prefill_mapping_errors = 0;
+    struct Prefill_NAND_Statistics { uint64_t Reads = 0, Programs = 0, Erases = 0; };
+    Prefill_NAND_Statistics trace_prefill_nand, trace_measured_nand;
+    size_t trace_prefill_next = 0;
+    bool trace_prefill_outstanding = false;
+    Snapshot trace_prefill_baseline;
+    uint64_t trace_prefill_gc = 0, trace_prefill_wl = 0, trace_prefill_map_reads = 0, trace_prefill_map_writes = 0;
+    void Scan_trace_prefill(Prefill_Scan& scan, stream_id_type stream, uint64_t ordinal, LHA_type start, unsigned count, bool write);
+    void Begin_trace_prefill();
+    void Submit_trace_prefill();
+    void Complete_trace_prefill(SSD_Components::User_Request* request);
+    void Finish_trace_prefill();
+    void Report_trace_prefill(const std::string& name, Utils::XmlWriter& writer) const;
 	unsigned int ssd_count;
 	unsigned int stripe_unit_lba;
 	std::vector<Device_Parameter_Set> ssd_configs;

@@ -54,6 +54,8 @@ public:
 	void Submit(SSD_Components::User_Request* request);
 	void Notify_sub_request_completed(SSD_Components::User_Request* sub_request);
 	void Notify_sub_transaction_completed(unsigned int disk_id, SSD_Components::NVM_Transaction* transaction);
+	void Observe_trace_prefill(stream_id_type stream, LHA_type global_lba);
+	void Rebase_trace_measurement(sim_time_type offset);
 	void Map(LHA_type lba, unsigned int& disk_id, LHA_type& physical_lba) const;
 	std::vector<RAID_Sub_Request> Split(LHA_type lba, unsigned int lba_count, SSD_Components::UserRequestType type, stream_id_type stream_id);
 	void Do_warmup(std::vector<Utils::Workload_Statistics*> workload_stats) override;
@@ -71,6 +73,9 @@ public:
 		double Mu;
 		std::string State;
 	};
+    bool Can_confirm_gc_no_space() const;
+    bool Has_pending_host_write() const;
+    std::function<bool()> No_space_check;
 	Observation Get_observation() const;
 	std::function<void(const std::string&, uint64_t)> Observation_event;
 

@@ -31,6 +31,7 @@ namespace SSD_Components
 		stream_id_type Stream_id;
 		bool ToBeIgnored;
 		bool Is_migration = false;
+		bool Is_trace_prefill = false;
 		void* IO_command_info;//used to store host I/O command info
 		void* Data;
 	private:
