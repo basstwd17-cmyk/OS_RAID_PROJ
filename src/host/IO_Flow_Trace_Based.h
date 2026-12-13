@@ -6,6 +6,7 @@
 #include <fstream>
 #include "IO_Flow_Base.h"
 #include "Trace_Pool.h"
+#include "Trace_Analysis.h"
 #include "ASCII_Trace_Definition.h"
 
 namespace Host_Components
@@ -21,6 +22,7 @@ public:
 						const std::string& trace_directory = "", const std::string& extension = ".trace",
 						unsigned int seed = 1, uint64_t gap_ns = 1);
 	~IO_Flow_Trace_Based();
+	TraceAnalysis Analyze_input(unsigned int sectors_per_page, bool initialize) const;
 	Host_IO_Request *Generate_next_request();
 	void NVMe_consume_io_request(Completion_Queue_Entry *);
 	void SATA_consume_io_request(Host_IO_Request *);

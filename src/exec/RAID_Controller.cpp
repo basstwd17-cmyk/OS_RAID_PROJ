@@ -113,7 +113,17 @@ RAID_Controller::RAID_Controller(const sim_object_id_type& id,
 			}
 		}
 	};
-	migration_executor.Lazy_forced = [this](uint64_t hot_zone, const std::string& reason) {
+    migration_executor.Task_progress = [this](uint64_t zone, const std::string& phase, uint64_t reads, uint64_t writes, uint64_t discards) {
+        for (auto& record : swans_migration_history) {
+            if (record.Hot_zone != zone || record.Status != "ACTIVE") continue;
+            record.Completed_copy_read_sectors += reads;
+            record.Completed_copy_write_sectors += writes;
+            record.Discarded_range_sectors += discards;
+            if (Progress_event) Progress_event(record.Sequence, phase, record.Completed_copy_read_sectors, record.Completed_copy_write_sectors, record.Discarded_range_sectors);
+            break;
+        }
+    };
+    migration_executor.Lazy_forced = [this](uint64_t hot_zone, const std::string& reason) {
 		for (auto& record : swans_migration_history) {
 			if (record.Hot_zone == hot_zone && record.Status == "ACTIVE") {
 				record.Force_reason = reason;
@@ -143,11 +153,19 @@ RAID_Controller::RAID_Controller(const sim_object_id_type& id,
 			this->swans_zone_size_lba = zone_directory.Zone_size_lba();
 			swans_poll_interval = std::max((sim_time_type)1, this->swans_epoch_default / (sim_time_type)20);
 			next_policy_evaluation_time = this->swans_epoch_default;
-			Schedule_swans_event(next_policy_evaluation_time);
+			Schedule_swans_event(next_policy_evaluation_time, false);
 		} catch (const std::exception& ex) {
 			throw std::invalid_argument(std::string("SWANS initialization failed: ") + ex.what());
 		}
 	}
+}
+
+void RAID_Controller::Register_trace_initial_sector(stream_id_type stream, LHA_type host_lba)
+{
+    if(!swans_enabled)return;
+    RAID_Policy::ZoneResolveResult result;
+    zone_directory.Resolve(host_lba,result);
+    zone_directory.Observe_data(stream,result.Zone_id,result.Zone_lba_offset,1);
 }
 
 void RAID_Controller::Register_preconditioned_data(unsigned int sectors_per_page)
@@ -209,7 +227,7 @@ void RAID_Controller::Configure_wear_policy(const std::string& metric, const std
 	const std::string& selection, double precautionary, double critical)
 {
 	wear_leveling_policy.Configure_metric(metric, trigger, selection, precautionary, critical);
-	if (metric == "TEC") {
+	if (metric == "TEC" || trigger == "DYNAMIC_WEAR") {
 		Set_wear_metric_provider("TEC", [this]() {
 			RAID_Policy::WearSnapshot result;
 			for (auto ssd : backend_ssds) {
@@ -231,14 +249,9 @@ void RAID_Controller::Configure_zone_popularity(const std::string& mode, sim_tim
 
 void RAID_Controller::Configure_migration_limits(const RAID_Policy::MigrationLimits& limits)
 {
-	migration_executor.Configure_limits(limits);
-	if (limits.On_demand) {
-		swans_epoch_migration = limits.Period;
-		next_policy_evaluation_time = limits.Period;
-		wear_leveling_policy.Require_single_zone_epochs();
-		SSD_Components::Device_Lifecycle_Monitor::Register_end_of_life_handler([this]() { Handle_end_of_life(); });
-		Schedule_swans_event(limits.Period);
-	}
+    migration_executor.Configure_limits(limits);
+    SSD_Components::Device_Lifecycle_Monitor::Register_end_of_life_handler([this]() { Handle_end_of_life(); });
+    if (limits.On_demand) wear_leveling_policy.Require_single_zone_epochs();
 }
 
 void RAID_Controller::Set_wear_metric_provider(const std::string& name,
@@ -631,8 +644,7 @@ unsigned int RAID_Controller::Swans_mapping_chunk_length(const RAID_Policy::Zone
 	const uint64_t zone_remaining = zone_size > resolved.Zone_lba_offset
 		? zone_size - resolved.Zone_lba_offset : 1;
 	const uint64_t chunk = std::min<uint64_t>(remaining, std::min<uint64_t>(stripe_remaining, zone_remaining));
-	const uint64_t bounded = migration_executor.On_demand()
-		? std::min<uint64_t>(chunk, zone_directory.Block_unit_lba() - resolved.Zone_lba_offset % zone_directory.Block_unit_lba()) : chunk;
+	const uint64_t bounded = std::min<uint64_t>(chunk, zone_directory.Block_unit_lba() - resolved.Zone_lba_offset % zone_directory.Block_unit_lba());
 	return static_cast<unsigned int>(bounded == 0 ? 1 : bounded);
 }
 
@@ -663,61 +675,30 @@ std::vector<uint64_t> RAID_Controller::Collect_zone_ids(LHA_type lba, unsigned i
 
 std::vector<RAID_Policy::MigrationTask> RAID_Controller::Build_migration_tasks(const std::vector<RAID_Policy::MigrationOp>& ops) const
 {
-	std::vector<RAID_Policy::MigrationTask> tasks;
-	const uint64_t zone_size_lba = zone_directory.Zone_size_lba();
-	const unsigned int block_unit_lba = zone_directory.Block_unit_lba();
-	for (size_t i = 0; i < ops.size(); i++) {
-		const RAID_Policy::MigrationOp& op = ops[i];
-		std::map<stream_id_type, std::vector<unsigned int>> blocks_by_stream =
-			zone_directory.Written_block_offsets_by_stream(op.Hot_zone);
-		if (blocks_by_stream.empty()) {
-			continue;
-		}
-		RAID_Policy::MigrationTask task;
-		task.Op = op;
-		for (std::map<stream_id_type, std::vector<unsigned int>>::const_iterator stream_it = blocks_by_stream.begin();
-			stream_it != blocks_by_stream.end(); ++stream_it) {
-			task.Copies.reserve(task.Copies.size() + stream_it->second.size());
-			for (size_t j = 0; j < stream_it->second.size(); j++) {
-				const uint64_t zone_lba_offset = static_cast<uint64_t>(stream_it->second[j]) * block_unit_lba;
-				if (zone_lba_offset >= zone_size_lba) {
-					continue;
-				}
-				const uint64_t remaining_zone_lba = zone_size_lba - zone_lba_offset;
-				const uint64_t copy_lba_count_64 = std::min<uint64_t>(block_unit_lba, remaining_zone_lba);
-				if (copy_lba_count_64 == 0 || copy_lba_count_64 > std::numeric_limits<unsigned int>::max()) {
-					continue;
-				}
-
-				RAID_Policy::StripeCopyPlan copy;
-				copy.Stream_id = stream_it->first;
-				copy.Stripe_offset = stream_it->second[j];
-				copy.Lba_count = static_cast<unsigned int>(copy_lba_count_64);
-				zone_directory.Resolve_zone_lba(op.Hot_zone, zone_lba_offset, copy.Source_disk_id, copy.Source_lba);
-				zone_directory.Resolve_zone_lba(op.Cold_zone, zone_lba_offset, copy.Destination_disk_id, copy.Destination_lba);
-				task.Copies.push_back(copy);
-			}
-		}
-		if (!task.Copies.empty()) {
-			if (op.Reserve_zone != RAID_Policy::INVALID_ZONE_ID) {
-				for (const auto& stream : zone_directory.Written_block_offsets_by_stream(op.Cold_zone)) {
-					for (auto block : stream.second) {
-						const uint64_t offset = static_cast<uint64_t>(block) * block_unit_lba;
-						RAID_Policy::StripeCopyPlan copy;
-						copy.Stream_id = stream.first;
-						copy.Stripe_offset = block;
-						copy.Lba_count = static_cast<unsigned int>(std::min<uint64_t>(block_unit_lba, zone_size_lba - offset));
-						zone_directory.Resolve_zone_lba(op.Cold_zone, offset, copy.Source_disk_id, copy.Source_lba);
-						zone_directory.Resolve_zone_lba(op.Reserve_zone, offset, copy.Destination_disk_id, copy.Destination_lba);
-						task.Cold_copies.push_back(copy);
-					}
-				}
-				if (task.Cold_copies.empty()) continue;
-			}
-			tasks.push_back(task);
-		}
-	}
-	return tasks;
+    std::vector<RAID_Policy::MigrationTask> tasks;
+    const auto unit = zone_directory.Block_unit_lba();
+    for (const auto& op : ops) {
+        RAID_Policy::MigrationTask task; task.Op = op;
+        auto plan = [&](uint64_t source, uint64_t destination, std::vector<RAID_Policy::StripeCopyPlan>& copies) {
+            for (const auto& stream : zone_directory.Written_block_offsets_by_stream(source)) {
+                for (auto page : stream.second) {
+                    const uint64_t offset = uint64_t(page) * unit;
+                    const auto count = static_cast<unsigned int>(std::min<uint64_t>(unit, zone_directory.Zone_size_lba() - offset));
+                    for (auto run : zone_directory.Valid_sector_runs(stream.first, source, offset, count)) {
+                        RAID_Policy::StripeCopyPlan copy;
+                        copy.Stream_id = stream.first; copy.Stripe_offset = page; copy.Lba_count = run.second;
+                        zone_directory.Resolve_zone_lba(source, offset + run.first, copy.Source_disk_id, copy.Source_lba);
+                        zone_directory.Resolve_zone_lba(destination, offset + run.first, copy.Destination_disk_id, copy.Destination_lba);
+                        copies.push_back(copy);
+                    }
+                }
+            }
+        };
+        plan(op.Hot_zone, op.Cold_zone, task.Copies);
+        if (op.Reserve_zone != RAID_Policy::INVALID_ZONE_ID) plan(op.Cold_zone, op.Reserve_zone, task.Cold_copies);
+        if (!task.Copies.empty() && (op.Reserve_zone == RAID_Policy::INVALID_ZONE_ID || !task.Cold_copies.empty())) tasks.push_back(task);
+    }
+    return tasks;
 }
 
 bool RAID_Controller::Has_inflight_user_io_on_migrating_zone() const
@@ -919,7 +900,7 @@ void RAID_Controller::Try_replay_blocked_requests()
 	}
 }
 
-void RAID_Controller::Schedule_swans_event(sim_time_type fire_time)
+void RAID_Controller::Schedule_swans_event(sim_time_type fire_time, bool progress)
 {
 	if (!swans_enabled) {
 		return;
@@ -930,11 +911,12 @@ void RAID_Controller::Schedule_swans_event(sim_time_type fire_time)
 	}
 	if (swans_scheduled_event != nullptr) {
 		if (swans_scheduled_event_time <= fire_time) {
+            if (progress) Simulator->Promote_to_progress_event(swans_scheduled_event);
 			return;
 		}
 		Simulator->Ignore_sim_event(swans_scheduled_event);
 	}
-	swans_scheduled_event = Simulator->Register_sim_event(fire_time, this, nullptr, SWANS_EVENT_TYPE);
+	swans_scheduled_event = Simulator->Register_sim_event(fire_time, this, nullptr, SWANS_EVENT_TYPE, progress);
 	swans_scheduled_event_time = fire_time;
 }
 
@@ -942,7 +924,11 @@ void RAID_Controller::Evaluate_swans_policy(sim_time_type now)
 {
 	zone_directory.Advance_popularity(now);
 	const auto wear = wear_metric_provider ? wear_metric_provider() : RAID_Policy::WearSnapshot();
-	swans_last_decision = wear_leveling_policy.Evaluate(zone_directory, wear, migration_executor.Active_lazy_migration());
+	const auto host_bytes = wear_leveling_policy.Total_observed_host_write_bytes();
+    const bool can_consider = !migration_executor.Has_inflight() || migration_executor.On_demand();
+    const bool fresh_writes = can_consider && host_bytes != last_migration_evaluation_host_bytes;
+    swans_last_decision = wear_leveling_policy.Evaluate(zone_directory, wear, migration_executor.Active_lazy_migration(), fresh_writes);
+    if (can_consider) last_migration_evaluation_host_bytes = host_bytes;
 	swans_stats.Epoch_evaluations++;
 	swans_stats.Last_mu = swans_last_decision.Mu;
 
@@ -1050,19 +1036,30 @@ void RAID_Controller::Handle_swans_event()
 
 	const sim_time_type now = Simulator->Time();
 	const bool on_demand = migration_executor.On_demand();
-	if (const auto* active = migration_executor.Active_lazy_migration()) {
-		if (!lazy_handoff_pending && now >= next_policy_evaluation_time) {
-			Evaluate_swans_policy(now);
-			next_policy_evaluation_time = now + swans_epoch_migration;
-			if (!swans_last_decision.Migrations.empty()) {
-				const auto& target = swans_last_decision.Migrations.front();
-				if (target.Hot_zone != active->Hot_zone || target.Cold_ssd != active->Cold_ssd) {
-					lazy_handoff_pending = true;
-					migration_executor.Force_finish();
-				}
-			}
-		}
-	}
+    const bool host_finished = Host_has_pending_io && !Host_has_pending_io()
+        && inflight.empty() && blocked_user_requests.empty() && !migration_executor.Buffered_count();
+    if (host_finished) {
+        lazy_handoff_pending = false;
+        if (on_demand) migration_executor.Force_finish("HOST_EOF");
+        if (!migration_executor.Has_inflight()) return;
+    }
+    if (!host_finished && !lazy_handoff_pending && now >= next_policy_evaluation_time) {
+        Evaluate_swans_policy(now);
+        const auto interval = swans_policy_state == RAID_Policy::PolicyState::NORMAL ? swans_epoch_default
+            : swans_policy_state == RAID_Policy::PolicyState::REDIRECT ? swans_epoch_placement : swans_epoch_migration;
+        next_policy_evaluation_time = now + std::max(sim_time_type(1), interval);
+        if (const auto* active = migration_executor.Active_lazy_migration()) {
+            if (!swans_last_decision.Migrations.empty()) {
+                const auto& target = swans_last_decision.Migrations.front();
+                if (target.Hot_zone != active->Hot_zone || target.Cold_ssd != active->Cold_ssd) {
+                    lazy_handoff_pending = true;
+                    migration_executor.Force_finish();
+                }
+            }
+        } else if (!migration_executor.Has_inflight()) {
+            Start_swans_migrations(swans_last_decision.Migrations, now);
+        }
+    }
 	if (migration_executor.Has_inflight()) {
 		// Start marks both zones first. New requests are buffered, while requests
 		// dispatched before the mark drain before the first source copy begins.
@@ -1070,7 +1067,7 @@ void RAID_Controller::Handle_swans_event()
 			swans_stats.Migration_barrier_waits++;
 			// Notify_sub_request_completed schedules the next event when the
 			// last pre-migration user request makes progress.
-			if (on_demand && !lazy_handoff_pending) Schedule_swans_event(next_policy_evaluation_time);
+			if (!host_finished && !lazy_handoff_pending) Schedule_swans_event(next_policy_evaluation_time, false);
 			return;
 		}
 		migration_executor.Poll(zone_directory,
@@ -1122,15 +1119,16 @@ void RAID_Controller::Handle_swans_event()
 				// while a real flash request is outstanding.
 				Schedule_swans_event(wakeup);
 			}
-			if (on_demand && !lazy_handoff_pending && ((Host_has_pending_io && Host_has_pending_io())
+			if (!host_finished && !lazy_handoff_pending && ((Host_has_pending_io && Host_has_pending_io())
 				|| wear_leveling_policy.Has_epoch_writes() || migration_executor.Buffered_count())) {
-				Schedule_swans_event(next_policy_evaluation_time);
+				Schedule_swans_event(next_policy_evaluation_time, false);
 			}
 			return;
 		}
 	}
 
 	Try_replay_blocked_requests();
+    if (host_finished) return;
 	if (lazy_handoff_pending) {
 		lazy_handoff_pending = false;
 		const auto& target = swans_last_decision.Migrations.front();
@@ -1143,33 +1141,12 @@ void RAID_Controller::Handle_swans_event()
 		swans_trace("lazy handoff skipped: target no longer has an admissible copy plan");
 	}
 
-	if (now >= next_policy_evaluation_time) {
-		Evaluate_swans_policy(now);
-		Start_swans_migrations(swans_last_decision.Migrations, now);
-
-		sim_time_type next_epoch_interval = swans_epoch_default;
-		switch (swans_policy_state) {
-			case RAID_Policy::PolicyState::NORMAL:
-				next_epoch_interval = swans_epoch_default;
-				break;
-			case RAID_Policy::PolicyState::REDIRECT:
-				next_epoch_interval = swans_epoch_placement;
-				break;
-			case RAID_Policy::PolicyState::MIGRATION:
-				next_epoch_interval = swans_epoch_migration;
-				break;
-		}
-		next_policy_evaluation_time = on_demand
-			? now + swans_epoch_migration
-			: now + std::max((sim_time_type)1, next_epoch_interval);
-	}
-
 	const bool has_inflight_user_or_background = !inflight.empty() || !subrequest_metadata_by_id.empty();
 	const bool has_epoch_writes = wear_leveling_policy.Has_epoch_writes();
 	if (migration_executor.Has_inflight()) {
 		Schedule_swans_event(now + swans_poll_interval);
-	} else if (has_inflight_user_or_background || has_epoch_writes || (on_demand && Host_has_pending_io && Host_has_pending_io())) {
-		Schedule_swans_event(next_policy_evaluation_time);
+	} else if (has_inflight_user_or_background || has_epoch_writes || (Host_has_pending_io && Host_has_pending_io())) {
+		Schedule_swans_event(next_policy_evaluation_time, false);
 	}
 }
 
@@ -1354,7 +1331,7 @@ void RAID_Controller::Report_results_in_XML(std::string name_prefix, Utils::XmlW
 	xmlwriter.Write_attribute_string("SWANS_Migration_Mode", migration_executor.On_demand() ? "ON_DEMAND" : "EAGER");
 	xmlwriter.Write_attribute_string("Unmapped_Read_Policy", migration_executor.Limits().Ignore_unmapped_reads ? "IGNORE" : "INITIALIZE");
 	xmlwriter.Write_attribute_string("RAID_Ignored_Unmapped_Read_Sectors", std::to_string(ignored_unmapped_read_sectors));
-	xmlwriter.Write_attribute_string("SWANS_Migration_Fixed_Period", migration_executor.On_demand() ? std::to_string(swans_epoch_migration) : "0");
+	xmlwriter.Write_attribute_string("SWANS_Migration_Fixed_Period", "0"); // Both modes use the common state-dependent epoch schedule.
 	xmlwriter.Write_attribute_string("SWANS_Lazy_Offloaded_Pages", std::to_string(migration_executor.Lazy_offloaded_pages()));
 	xmlwriter.Write_attribute_string("SWANS_Lazy_Copied_Pages", std::to_string(migration_executor.Lazy_copied_pages()));
 	xmlwriter.Write_attribute_string("SWANS_Lazy_Deadline_Drains", "0");
@@ -1439,6 +1416,8 @@ void RAID_Controller::Report_results_in_XML(std::string name_prefix, Utils::XmlW
 		std::to_string(wear_leveling_policy.Critical_threshold()));
 	xmlwriter.Write_attribute_string("Migration_Wear_Metric", wear_leveling_policy.Trigger() == "DYNAMIC_WEAR" ? wear_metric_name : wear_leveling_policy.Metric());
 	xmlwriter.Write_attribute_string("Selection_Metric", wear_leveling_policy.Metric());
+    xmlwriter.Write_attribute_string("Placement_Redirect_Metric", wear_leveling_policy.Metric());
+    xmlwriter.Write_attribute_string("Evaluation_Schedule", "COMMON_STATE_EPOCHS_FRESH_HOST_WRITES_FOR_NEW_MIGRATION");
 	xmlwriter.Write_attribute_string("Mu_Unit", wear_leveling_policy.Mu_unit());
 	xmlwriter.Write_attribute_string("Zone_Selection", wear_leveling_policy.Selection());
 	xmlwriter.Write_attribute_string("Migration_Trigger", wear_leveling_policy.Trigger() == "DYNAMIC_WEAR" ? "(Wear_avg + Wear_max) / 2 &lt; Wear_i" : "Mu &gt;= Critical_Threshold");
@@ -1494,7 +1473,10 @@ void RAID_Controller::Report_results_in_XML(std::string name_prefix, Utils::XmlW
 		const Swans_Migration_Record& record = swans_migration_history[i];
 		const std::string record_tag = "SWANS_Migration_Record_" + std::to_string(i);
 		xmlwriter.Write_open_tag(record_tag);
-		xmlwriter.Write_attribute_string("Sequence", std::to_string(record.Sequence));
+        xmlwriter.Write_attribute_string("Completed_Copy_Read_Sectors", std::to_string(record.Completed_copy_read_sectors));
+        xmlwriter.Write_attribute_string("Completed_Copy_Write_Sectors", std::to_string(record.Completed_copy_write_sectors));
+        xmlwriter.Write_attribute_string("Discarded_Source_Range_Sectors", std::to_string(record.Discarded_range_sectors));
+        xmlwriter.Write_attribute_string("Sequence", std::to_string(record.Sequence));
 		xmlwriter.Write_attribute_string("Start_Time", std::to_string(record.Start_time));
 		xmlwriter.Write_attribute_string("End_Time", std::to_string(record.End_time));
 		xmlwriter.Write_attribute_string("Status", record.Status);

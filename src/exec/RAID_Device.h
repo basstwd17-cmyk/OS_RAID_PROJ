@@ -28,6 +28,7 @@ public:
 	void Perform_preconditioning(std::vector<Utils::Workload_Statistics*> workload_stats) override;
 	void Initialize_io_streams(const std::vector<Host_Components::IO_Flow_Base*>& io_flows,
 		Host_Components::SATA_HBA* sata_hba) override;
+    void Prepare_trace_data(const std::vector<Host_Components::IO_Flow_Base*>& flows);
 	void Start_simulation();
 	void Configure_telemetry_output(const std::string& prefix);
 	void Validate_simulation_config();
@@ -38,6 +39,8 @@ public:
 	page_status_type Find_NVM_subunit_access_bitmap(LHA_type lha) override;
 
 private:
+    uint64_t trace_analyzed_requests=0, trace_initial_pages=0, trace_initial_sectors=0;
+    std::ofstream task_progress;
 	struct SSD_Observation {
 		uint64_t Programs = 0, Erases = 0, Bad_blocks = 0, Host_bytes = 0, Programmed_bytes = 0;
 		double Block_program_SD = 0, Block_erase_SD = 0;

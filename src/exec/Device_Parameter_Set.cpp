@@ -305,6 +305,8 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	xmlwriter.Write_attribute_string(attr, val);
 
 	attr = "End_of_Life_Threshold";
+    xmlwriter.Write_attribute_string("Trace_Read_Initialization_Enabled", Trace_Read_Initialization_Enabled ? "true" : "false");
+    xmlwriter.Write_attribute_string("SWANS_TEC_Scope", SWANS_TEC_Scope);
 	xmlwriter.Write_attribute_string("End_of_Life_Mode", End_of_Life_Mode);
 	xmlwriter.Write_attribute_string("Unmapped_Read_Policy", Unmapped_Read_Policy);
 	xmlwriter.Write_attribute_string("End_of_Life_TEC_Threshold_Percent", std::to_string(End_of_Life_TEC_Threshold_Percent));
@@ -679,6 +681,10 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 				} else {
 					PRINT_ERROR("Bad_Block_Retirement_Enabled must be true or false")
 				}
+            } else if (strcmp(param->name(), "Trace_Read_Initialization_Enabled") == 0) {
+                const std::string value=param->value();
+                if(value!="true" && value!="false")throw std::invalid_argument("Invalid Trace_Read_Initialization_Enabled");
+                Trace_Read_Initialization_Enabled=value=="true";
 			} else if (strcmp(param->name(), "End_of_Life_Mode") == 0) {
 				End_of_Life_Mode = param->value();
 			} else if (strcmp(param->name(), "Unmapped_Read_Policy") == 0) {
@@ -820,7 +826,8 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 				std::string val = param->value();
 				SWANS_Epoch_Migration = std::stoull(val);
 			} else if (strcmp(param->name(), "SWANS_Migration_Mode") == 0
-				|| strcmp(param->name(), "SWANS_State_Evaluation") == 0) {
+				|| strcmp(param->name(), "SWANS_State_Evaluation") == 0
+                || strcmp(param->name(), "SWANS_TEC_Scope") == 0) {
 				if (!Set_swans_parameter(param->name(), param->value(), *this)) throw std::invalid_argument("Invalid migration mode");
 			} else if (strcmp(param->name(), "SWANS_Migration_Trigger") == 0) {
 				SWANS_Migration_Trigger = param->value();
@@ -877,9 +884,13 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 		if (SWANS_Migration_Working_Queue_Limit == 0 || SWANS_Buffered_Write_Completion_Mode != "DEFERRED") {
 			throw std::invalid_argument("Working queue limit must be positive; only DEFERRED completion is supported");
 		}
+        if (End_of_Life_Mode != "OP_RATIO" && End_of_Life_Mode != "TEC" && End_of_Life_Mode != "GC_NO_SPACE")
+            throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO, TEC or GC_NO_SPACE");
 		if (End_of_Life_Mode == "OP_RATIO" && (End_of_Life_Threshold < 0.0 || End_of_Life_Threshold >= Overprovisioning_Ratio)) {
 			PRINT_ERROR("End_of_Life_Threshold must be non-negative and smaller than Overprovisioning_Ratio")
 		}
+        if (Trace_Read_Initialization_Enabled && Enabled_Preconditioning)
+            throw std::invalid_argument("Trace read initialization is separate from preconditioning; enable only one");
 		if (Bad_Block_Retirement_Enabled && Flash_Parameters.Block_PE_Cycles_Limit == 0) {
 			PRINT_ERROR("Block_PE_Cycles_Limit must be positive when bad-block retirement is enabled")
 		}

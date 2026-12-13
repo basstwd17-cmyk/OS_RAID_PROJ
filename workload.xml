@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="us-ascii"?>
+<?xml version='1.0' encoding='utf-8'?>
 <MQSim_IO_Scenarios>
 	<IO_Scenario>
 		<IO_Flow_Parameter_Set_Synthetic>
@@ -19,9 +19,9 @@
 			<Request_Size_Distribution>FIXED</Request_Size_Distribution>
 			<Average_Request_Size>8</Average_Request_Size>
 			<Variance_Request_Size>0</Variance_Request_Size>
-			<Seed>798</Seed>
+			<Seed>321</Seed>
 			<Average_No_of_Reqs_in_Queue>16</Average_No_of_Reqs_in_Queue>
-			<Intensity>32768</Intensity>
+			<Bandwidth>32768</Bandwidth>
 			<Stop_Time>10000000000</Stop_Time>
 			<Total_Requests_To_Generate>0</Total_Requests_To_Generate>
 		</IO_Flow_Parameter_Set_Synthetic>
@@ -43,9 +43,9 @@
 			<Request_Size_Distribution>FIXED</Request_Size_Distribution>
 			<Average_Request_Size>8</Average_Request_Size>
 			<Variance_Request_Size>0</Variance_Request_Size>
-			<Seed>6533</Seed>
+			<Seed>321</Seed>
 			<Average_No_of_Reqs_in_Queue>2</Average_No_of_Reqs_in_Queue>
-			<Intensity>32768</Intensity>
+			<Bandwidth>32768</Bandwidth>
 			<Stop_Time>10000000000</Stop_Time>
 			<Total_Requests_To_Generate>0</Total_Requests_To_Generate>
 		</IO_Flow_Parameter_Set_Synthetic>
@@ -70,9 +70,9 @@
 			<Request_Size_Distribution>FIXED</Request_Size_Distribution>
 			<Average_Request_Size>8</Average_Request_Size>
 			<Variance_Request_Size>0</Variance_Request_Size>
-			<Seed>798</Seed>
+			<Seed>321</Seed>
 			<Average_No_of_Reqs_in_Queue>16</Average_No_of_Reqs_in_Queue>
-			<Intensity>32768</Intensity>
+			<Bandwidth>32768</Bandwidth>
 			<Stop_Time>10000000000</Stop_Time>
 			<Total_Requests_To_Generate>0</Total_Requests_To_Generate>
 		</IO_Flow_Parameter_Set_Synthetic>
@@ -94,9 +94,9 @@
 			<Request_Size_Distribution>FIXED</Request_Size_Distribution>
 			<Average_Request_Size>8</Average_Request_Size>
 			<Variance_Request_Size>0</Variance_Request_Size>
-			<Seed>6533</Seed>
+			<Seed>321</Seed>
 			<Average_No_of_Reqs_in_Queue>16</Average_No_of_Reqs_in_Queue>
-			<Intensity>32768</Intensity>
+			<Bandwidth>32768</Bandwidth>
 			<Stop_Time>10000000000</Stop_Time>
 			<Total_Requests_To_Generate>0</Total_Requests_To_Generate>
 		</IO_Flow_Parameter_Set_Synthetic>

@@ -269,6 +269,20 @@ namespace SSD_Components
 		return block_manager->Get_pool_size(plane_address) < max_ongoing_gc_reqs_per_plane;
 	}
 
+    bool GC_and_WL_Unit_Base::Has_reclaimable_victim(const NVM::FlashMemory::Physical_Page_Address& address)
+    {
+        auto* plane = block_manager->Get_plane_bookkeeping_entry(address);
+        for (unsigned b=0;b<block_no_per_plane;++b) {
+            const auto& block = plane->Blocks[b];
+            if (!is_safe_gc_wl_candidate(plane,b) || !block.Invalid_page_count || !block.Current_page_write_index) continue;
+            if (block_selection_policy != GC_Block_Selection_Policy_Type::RANDOM && block_selection_policy != GC_Block_Selection_Policy_Type::FIFO
+                && block.Current_page_write_index != pages_no_per_block) continue;
+            if (block_selection_policy == GC_Block_Selection_Policy_Type::RANDOM_PP && block.Invalid_page_count < random_pp_threshold) continue;
+            if (has_gc_copy_capacity(plane,b)) return true;
+        }
+        return false;
+    }
+
 	bool GC_and_WL_Unit_Base::is_safe_gc_wl_candidate(const PlaneBookKeepingType* plane_record, const flash_block_ID_type gc_wl_candidate_block_id)
 	{
 		if (plane_record == NULL || gc_wl_candidate_block_id >= block_no_per_plane

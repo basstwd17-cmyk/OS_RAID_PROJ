@@ -43,6 +43,10 @@ bool Set_swans_parameter(const std::string& key, const std::string& value, Devic
 			throw std::invalid_argument("SWANS_State_Evaluation must be WRITE_STDDEV, TEC_PWL or LEGACY");
 		p.SWANS_State_Evaluation = value; return true;
 	}
+	if (key == "SWANS_TEC_Scope") {
+		if (value != "MIGRATION_ONLY" && value != "FULL_POLICY") throw std::invalid_argument("Invalid SWANS_TEC_Scope");
+		p.SWANS_TEC_Scope = value; return true;
+	}
 	if (key == "SWANS_Migration_Mode") {
 		if (value != "EAGER" && value != "ON_DEMAND") throw std::invalid_argument("Invalid SWANS_Migration_Mode");
 		p.SWANS_Migration_Mode = value; return true;
@@ -96,7 +100,7 @@ void Resolve_swans_state_evaluation(Device_Parameter_Set& p)
 			|| p.SWANS_TH_Precautionary < 0 || p.SWANS_TH_Critical <= p.SWANS_TH_Precautionary)
 			throw std::invalid_argument("WRITE_STDDEV requires 0 <= SWANS_TH_Precautionary < SWANS_TH_Critical");
 	} else if (p.SWANS_State_Evaluation == "TEC_PWL") {
-		p.SWANS_Wear_Metric = "TEC";
+		p.SWANS_Wear_Metric = p.SWANS_TEC_Scope == "MIGRATION_ONLY" ? "WRITE_BYTES" : "TEC";
 		p.SWANS_Migration_Trigger = "DYNAMIC_WEAR";
 	} else {
 		throw std::invalid_argument("Invalid SWANS_State_Evaluation");

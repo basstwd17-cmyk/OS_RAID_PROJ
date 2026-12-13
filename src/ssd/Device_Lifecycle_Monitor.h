@@ -19,6 +19,15 @@ namespace SSD_Components
 		uint64_t Remaining_usable_blocks;
 		double Remaining_op_ratio;
 		uint64_t Replay_round;
+        std::string Reason;
+        std::string Plane;
+        uint64_t Plane_free_blocks = 0;
+        uint64_t Plane_free_pages = 0;
+        uint64_t Plane_bad_blocks = 0;
+        uint64_t Required_free_blocks = 0;
+        uint64_t Free_blocks = 0;
+        uint64_t Erase_count = 0;
+        uint64_t Plane_erase_count = 0;
 
 		Device_Lifecycle_Status()
 			: Triggered(false), Device_id(""), Time(0), Bad_block_count(0), Total_block_count(0),
@@ -34,7 +43,8 @@ namespace SSD_Components
 		static void Reset();
 		static bool Report_end_of_life(const std::string& device_id, sim_time_type time,
 			uint64_t bad_block_count, uint64_t total_block_count,
-			uint64_t remaining_usable_blocks, double remaining_op_ratio);
+			uint64_t remaining_usable_blocks, double remaining_op_ratio, const std::string& reason = "OP_RATIO");
+        static bool Report_end_of_life(const Device_Lifecycle_Status& evidence);
 		static bool Has_reached_end_of_life();
 		static Device_Lifecycle_Status Get_status();
 		// A trace flow records the replay round that first observes an EOL signal.

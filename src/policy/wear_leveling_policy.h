@@ -24,7 +24,7 @@ public:
 	// completes. Historical writes are never reassigned between SSDs.
 	void Observe_completed_migration_write(unsigned int ssd_id, uint64_t write_bytes);
 	PolicyDecision Evaluate(const ZoneDirectory& directory, const WearSnapshot& wear,
-		const MigrationOp* active = nullptr);
+		const MigrationOp* active = nullptr, bool allow_migration = true);
 	MigrationOp Plan_migration(const ZoneDirectory& directory, uint64_t hot_zone, unsigned int cold_ssd,
 		const std::vector<uint64_t>& reserved = {}, const MigrationOp* active = nullptr) const;
 	bool Has_epoch_writes() const;
@@ -34,7 +34,7 @@ public:
 	void Require_single_zone_epochs() { max_concurrent_migrations = 1; }
 	const char* Evaluation_name() const {
 		return metric == "TEC" ? (trigger == "DYNAMIC_WEAR" ? "TEC_PWL" : "TEC_STDDEV")
-			: (metric == "WRITE_BYTES" && trigger == "IMBALANCE" ? "WRITE_STDDEV" : "LEGACY");
+			: (metric == "WRITE_BYTES" ? (trigger == "IMBALANCE" ? "WRITE_STDDEV" : "TEC_MIGRATION_ONLY") : "LEGACY");
 	}
 	const std::string& Metric() const { return metric; }
 	const std::string& Trigger() const { return trigger; }

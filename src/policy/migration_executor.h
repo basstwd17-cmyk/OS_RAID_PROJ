@@ -95,6 +95,7 @@ public:
 	uint64_t Peak_copy_buffer_bytes() const { return peak_copy_buffer_bytes; }
 	uint64_t Peak_total_queue_depth() const { return peak_total_queue_depth; }
 	std::function<void(uint64_t, bool)> Task_finished;
+    std::function<void(uint64_t, const std::string&, uint64_t, uint64_t, uint64_t)> Task_progress;
 
 private:
 	enum class LazyPhase { IDLE, READ, WRITE, DISCARD };
@@ -158,6 +159,7 @@ private:
 		std::map<stream_id_type, std::vector<RestoreBlockState>> Restore_block_states;
 		std::map<stream_id_type, std::vector<bool>> Restore_after_active_write;
 		std::map<stream_id_type, std::vector<bool>> Discarded_source_blocks;
+		std::vector<bool> Discarded_runs;
 		std::deque<std::pair<stream_id_type, unsigned int>> Pending_source_discards;
 		size_t Next_grab = 0;
 		size_t Next_restore = 0;

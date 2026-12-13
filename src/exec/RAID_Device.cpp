@@ -1,4 +1,8 @@
 #include "RAID_Device.h"
+#include "../host/IO_Flow_Trace_Based.h"
+#include "../ssd/Address_Mapping_Unit_Page_Level.h"
+#include <map>
+#include <tuple>
 #include "SWANS_Parameter_Set.h"
 #include <cmath>
 #include <limits>
@@ -142,7 +146,7 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 	// MQSim initializes unmapped pages on read. Reading whole erase blocks
 	// would therefore create new data in unused pages during migration.
 	// Reserve exchange tracks/copies touched pages, never untouched pages.
-	if (parameters->SWANS_Reserve_Zone_Enabled || on_demand) zone_block_lba = static_cast<unsigned int>(page_lba_count);
+	zone_block_lba = static_cast<unsigned int>(page_lba_count); // Common page unit for every policy combination.
 
 	raid_controller = new RAID_Controller(ID() + ".RAIDController", nullptr, (unsigned int)io_flows->size(), ssd_count,
 		parameters->Stripe_Unit_LBA,
@@ -283,13 +287,55 @@ void RAID_Device::Perform_preconditioning(std::vector<Utils::Workload_Statistics
 	}
 } 
 
+void RAID_Device::Prepare_trace_data(const std::vector<Host_Components::IO_Flow_Base*>& flows)
+{
+    if(Simulator->Has_started())throw std::logic_error("Trace preparation must precede Simulator start");
+    const auto& config=ssd_configs.front();
+    if(config.Trace_Read_Initialization_Enabled && config.Enabled_Preconditioning)
+        throw std::invalid_argument("Trace read initialization and Preconditioning are separate modes");
+    const unsigned spp=config.Flash_Parameters.Page_Capacity/SECTOR_SIZE_IN_BYTE;
+    std::vector<Host_Components::TraceAnalysis> analysis(flows.size());
+    for(unsigned stream=0;stream<flows.size();++stream) {
+        auto* trace=dynamic_cast<Host_Components::IO_Flow_Trace_Based*>(flows[stream]);
+        if(!trace)continue;
+        analysis[stream]=trace->Analyze_input(spp,config.Trace_Read_Initialization_Enabled);
+        trace_analyzed_requests+=analysis[stream].Requests;
+    }
+    if(!config.Trace_Read_Initialization_Enabled)return;
+    for(auto* ssd:ssds)
+        static_cast<SSD_Components::Address_Mapping_Unit_Page_Level*>(static_cast<SSD_Components::FTL*>(ssd->Firmware)->Address_Mapping_Unit)->Store_mapping_table_on_flash_at_start();
+    std::map<std::tuple<unsigned,stream_id_type,LPA_type>,page_status_type> initial;
+    for(stream_id_type stream=0;stream<analysis.size();++stream) {
+        const auto first=Utils::Logical_Address_Partitioning_Unit::Start_lha_available_to_flow(stream);
+        const auto last=Utils::Logical_Address_Partitioning_Unit::End_lha_available_to_flow(stream);
+        for(const auto& entry:analysis[stream].Initial_pages)for(unsigned sector=0;sector<spp;++sector) {
+            if(!(entry.second&(uint64_t(1)<<sector)))continue;
+            const auto host=entry.first*spp+sector;
+            unsigned disk;LHA_type local;raid_controller->Map(host,disk,local);
+            if(local<first || local>last)throw std::out_of_range("Initial Trace sector outside backend stream");
+            const auto relative=local-first;
+            initial[std::make_tuple(disk,stream,relative/spp)]|=page_status_type(1)<<(relative%spp);
+            raid_controller->Register_trace_initial_sector(stream,host);
+            ++trace_initial_sectors;
+        }
+    }
+    for(const auto& entry:initial) {
+        auto* ftl=static_cast<SSD_Components::FTL*>(ssds[std::get<0>(entry.first)]->Firmware);
+        static_cast<SSD_Components::Address_Mapping_Unit_Page_Level*>(ftl->Address_Mapping_Unit)->Initialize_trace_page(std::get<1>(entry.first),std::get<2>(entry.first),entry.second);
+        ++trace_initial_pages;
+    }
+    std::cout<<"[TRACE_INITIALIZATION] RequestsScanned="<<trace_analyzed_requests
+        <<" Pages="<<trace_initial_pages<<" Sectors="<<trace_initial_sectors
+        <<" HostRequests=0 NANDPrograms=0 SimulatedTime=0"<<std::endl;
+}
+
 void RAID_Device::Initialize_io_streams(const std::vector<Host_Components::IO_Flow_Base*>& io_flows,
 	Host_Components::SATA_HBA* sata_hba)
 {
-	if (ssd_configs.front().SWANS_Migration_Mode == "ON_DEMAND" && !io_flows.empty()) {
-		auto* flow = io_flows.front();
-		raid_controller->Host_has_pending_io = [flow]() { return flow->Has_pending_io(Simulator->Time()); };
-	}
+    raid_controller->Host_has_pending_io = [io_flows]() {
+        for (auto* flow : io_flows) if (flow->Has_pending_io(Simulator->Time())) return true;
+        return false;
+    };
 	switch (Host_interface->GetType()) { // 호스트 인터페이스 타입에 따라 처리
 		case HostInterface_Types::NVME:
 			for (uint16_t flow_cntr = 0; flow_cntr < io_flows.size(); flow_cntr++) {
@@ -366,7 +412,7 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	xmlwriter.Write_attribute_string("Telemetry_Sample_Count", std::to_string(telemetry_samples));
 	xmlwriter.Write_attribute_string("Telemetry_Period_ns", std::to_string(telemetry_period));
 	xmlwriter.Write_attribute_string("Termination_Reason", eol_captured ? "EOL" : "EVENT_QUEUE_EMPTY");
-	xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics", "FIRST_RETIREMENT_THRESHOLD_EVENT_IMMEDIATE_STOP_NO_DRAIN");
+	xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics", "FIRST_CONFIGURED_EOL_EVENT_IMMEDIATE_STOP_NO_DRAIN");
 	Write_snapshot_XML(tmp + ".FinalSnapshot", final_snapshot, xmlwriter);
 	if (eol_captured) Write_snapshot_XML(tmp + ".EOLSnapshot", eol_snapshot, xmlwriter);
 	if (Host_interface != nullptr && RAID_REPORT_INCLUDE_HOST_INTERFACE) {
@@ -377,6 +423,13 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	}
 	{
 		SSD_Components::Device_Lifecycle_Status eol_status = SSD_Components::Device_Lifecycle_Monitor::Get_status();
+        xmlwriter.Write_attribute_string("Trace_Analyzed_Requests",std::to_string(trace_analyzed_requests));
+        xmlwriter.Write_attribute_string("Trace_Initial_Pages",std::to_string(trace_initial_pages));
+        xmlwriter.Write_attribute_string("Trace_Initial_Sectors",std::to_string(trace_initial_sectors));
+        xmlwriter.Write_attribute_string("Trace_Initial_Bytes",std::to_string(trace_initial_sectors*SECTOR_SIZE_IN_BYTE));
+        xmlwriter.Write_attribute_string("Trace_Initialization_Host_Requests","0");
+        xmlwriter.Write_attribute_string("Trace_Initialization_NAND_Programs","0");
+        xmlwriter.Write_attribute_string("Trace_Initialization_Time_ns","0");
 		std::string eol_tag = tmp + ".EndOfLife";
 		xmlwriter.Write_open_tag(eol_tag);
 		xmlwriter.Write_attribute_string("EOL_Triggered", eol_status.Triggered ? "true" : "false");
@@ -387,6 +440,16 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 		xmlwriter.Write_attribute_string("EOL_Remaining_Usable_Blocks", std::to_string(eol_status.Remaining_usable_blocks));
 		xmlwriter.Write_attribute_string("EOL_Remaining_OP_Ratio", std::to_string(eol_status.Remaining_op_ratio));
 		xmlwriter.Write_attribute_string("EOL_Replay_Round", std::to_string(eol_status.Replay_round));
+        xmlwriter.Write_attribute_string("EOL_Reason", eol_status.Reason);
+        xmlwriter.Write_attribute_string("EOL_Plane_Channel_Chip_Die_Plane", eol_status.Plane);
+        xmlwriter.Write_attribute_string("EOL_Plane_Free_Blocks", std::to_string(eol_status.Plane_free_blocks));
+        xmlwriter.Write_attribute_string("EOL_Plane_Free_Pages", std::to_string(eol_status.Plane_free_pages));
+        xmlwriter.Write_attribute_string("EOL_Plane_Bad_Blocks", std::to_string(eol_status.Plane_bad_blocks));
+        xmlwriter.Write_attribute_string("EOL_Required_Free_Blocks_Including_GC_Reserve", std::to_string(eol_status.Required_free_blocks));
+        xmlwriter.Write_attribute_string("EOL_SSD_Free_Blocks", std::to_string(eol_status.Free_blocks));
+        xmlwriter.Write_attribute_string("EOL_SSD_Erase_Count", std::to_string(eol_status.Erase_count));
+        xmlwriter.Write_attribute_string("EOL_Plane_Erase_Count", std::to_string(eol_status.Plane_erase_count));
+        xmlwriter.Write_attribute_string("EOL_RAID_Host_Write_Bytes_Submitted", std::to_string(eol_status.Triggered && raid_controller ? raid_controller->Get_total_host_write_sectors() * uint64_t(SECTOR_SIZE_IN_BYTE) : 0));
 		xmlwriter.Write_close_tag();
 	}
 	{

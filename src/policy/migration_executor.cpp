@@ -130,6 +130,7 @@ void MigrationExecutor::Start(const std::vector<MigrationTask>& tasks, ZoneDirec
 
 void MigrationExecutor::Initialize_stage(InflightTask& item, ZoneDirectory& directory)
 {
+    item.Discarded_runs.clear();
 		item.Buffer = MigrationBuffer();
 		item.Restore_copies.clear();
 		item.Restore_block_states.clear();
@@ -351,12 +352,17 @@ bool MigrationExecutor::Notify_request_completed(io_request_id_type request_id, 
 				grabbed_blocks_for_stream[task.Active_block_offset] = true;
 				grabbed_blocks++;
 			}
-			task.Next_grab++;
+            if (Task_progress) Task_progress(task.Original_op.Hot_zone, task.Cold_stage ? "COLD_READ" : "HOT_READ", task.Active_sectors, 0, 0);
+            task.Next_grab++;
 		} else if (task.State == TaskState::RESTORING) {
-			task.Slice_sectors += task.Active_sectors;
+            if (Task_progress) Task_progress(task.Original_op.Hot_zone, task.Cold_stage ? "COLD_WRITE" : "HOT_WRITE", 0, task.Active_sectors, 0);
+            task.Slice_sectors += task.Active_sectors;
 			std::vector<RestoreBlockState>& restore_states = task.Restore_block_states[task.Active_stream_id];
 			std::vector<bool>& restore_after_active_write = task.Restore_after_active_write[task.Active_stream_id];
-			if (task.Active_block_offset < restore_states.size()) {
+            const bool last_run = task.Next_restore + 1 >= task.Restore_copies.size()
+                || task.Restore_copies[task.Next_restore + 1].Stream_id != task.Active_stream_id
+                || task.Restore_copies[task.Next_restore + 1].Stripe_offset != task.Active_block_offset;
+            if (last_run && task.Active_block_offset < restore_states.size()) {
 				if (task.Active_block_offset < restore_after_active_write.size()
 					&& restore_after_active_write[task.Active_block_offset]) {
 					restore_after_active_write[task.Active_block_offset] = false;
@@ -398,12 +404,12 @@ void MigrationExecutor::Append_restore_copy(InflightTask& task, stream_id_type s
 		return;
 	}
 
-	StripeCopyPlan copy;
-	copy.Stream_id = stream_id;
-	copy.Stripe_offset = block_offset;
-	copy.Lba_count = static_cast<unsigned int>(copy_lba_count_64);
-	directory.Resolve_zone_lba(task.Task.Op.Hot_zone, zone_lba_offset, copy.Destination_disk_id, copy.Destination_lba);
-	task.Restore_copies.push_back(copy);
+    for (auto run : directory.Valid_sector_runs(stream_id, task.Task.Op.Hot_zone, zone_lba_offset, static_cast<unsigned int>(copy_lba_count_64))) {
+        StripeCopyPlan copy;
+        copy.Stream_id = stream_id; copy.Stripe_offset = block_offset; copy.Lba_count = run.second;
+        directory.Resolve_zone_lba(task.Task.Op.Hot_zone, zone_lba_offset + run.first, copy.Destination_disk_id, copy.Destination_lba);
+        task.Restore_copies.push_back(copy);
+    }
 	task.Restore_block_states[stream_id][block_offset] = RestoreBlockState::SCHEDULED;
 }
 
@@ -427,6 +433,7 @@ void MigrationExecutor::Request_restore_after_dirty(InflightTask& task, stream_i
 			Append_restore_copy(task, stream_id, block_offset, directory);
 			break;
 		case RestoreBlockState::SCHEDULED:
+			task.Restore_after_active_write[stream_id][block_offset] = true;
 			break;
 		case RestoreBlockState::IN_FLIGHT:
 			task.Restore_after_active_write[stream_id][block_offset] = true;
@@ -498,30 +505,26 @@ bool MigrationExecutor::Drain_task(InflightTask& task, ZoneDirectory& directory)
 }
 
 void MigrationExecutor::Discard_source_block(InflightTask& task, stream_id_type stream_id, unsigned int block_offset,
-	const DiscardFunction& discard_source, uint64_t task_index)
+    const DiscardFunction& discard_source, uint64_t task_index)
 {
-	if (!discard_source) {
-		return;
-	}
-	std::vector<bool>& discarded = task.Discarded_source_blocks[stream_id];
-	if (block_offset >= discarded.size()) {
-		discarded.resize(static_cast<size_t>(block_offset) + 1, false);
-	}
-	if (discarded[block_offset]) {
-		return;
-	}
-	for (size_t i = 0; i < task.Task.Copies.size(); i++) {
-		const StripeCopyPlan& copy = task.Task.Copies[i];
-		if (copy.Stream_id != stream_id || copy.Stripe_offset != block_offset || copy.Lba_count == 0) {
-			continue;
-		}
-		if (discard_source(copy, task_index)) {
-			discarded[block_offset] = true;
-			discarded_source_blocks++;
-			discarded_source_sectors += copy.Lba_count;
-		}
-		return;
-	}
+    if (!discard_source) return;
+    auto& bits = task.Discarded_source_blocks[stream_id];
+    if (bits.size() <= block_offset) bits.resize(size_t(block_offset) + 1, false);
+    if (bits[block_offset]) return;
+    task.Discarded_runs.resize(task.Task.Copies.size(), false);
+    bool complete = true, found = false;
+    for (size_t i = 0; i < task.Task.Copies.size(); ++i) {
+        const auto& copy = task.Task.Copies[i];
+        if (copy.Stream_id != stream_id || copy.Stripe_offset != block_offset || !copy.Lba_count) continue;
+        found = true;
+        if (!task.Discarded_runs[i] && discard_source(copy, task_index)) {
+            task.Discarded_runs[i] = true;
+            discarded_source_sectors += copy.Lba_count;
+            if (Task_progress) Task_progress(task.Original_op.Hot_zone, task.Cold_stage ? "COLD_DISCARD" : "HOT_DISCARD", 0, 0, copy.Lba_count);
+        }
+        complete = complete && task.Discarded_runs[i];
+    }
+    if (found && complete) { bits[block_offset] = true; ++discarded_source_blocks; }
 }
 
 void MigrationExecutor::Drain_pending_source_discards(InflightTask& task, const DiscardFunction& discard_source, uint64_t task_index)

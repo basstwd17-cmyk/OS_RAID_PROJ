@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="us-ascii"?>
+<?xml version='1.0' encoding='utf-8'?>
 <Execution_Parameter_Set>
 	<Host_Parameter_Set>
 		<PCIe_Lane_Bandwidth>1.00000</PCIe_Lane_Bandwidth>
@@ -24,15 +24,14 @@
 		<Data_Cache_DRAM_tCL>13</Data_Cache_DRAM_tCL>
 		<Data_Cache_DRAM_tRP>13</Data_Cache_DRAM_tRP>
 		<Address_Mapping>PAGE_LEVEL</Address_Mapping>
-		<Ideal_Mapping_Table>true</Ideal_Mapping_Table>
-		<CMT_Capacity>2097152</CMT_Capacity>
+		<Ideal_Mapping_Table>false</Ideal_Mapping_Table>
+		<CMT_Capacity>55784232</CMT_Capacity>
 		<CMT_Sharing_Mode>SHARED</CMT_Sharing_Mode>
 		<Plane_Allocation_Scheme>CWDP</Plane_Allocation_Scheme>
 		<Transaction_Scheduling_Policy>PRIORITY_OUT_OF_ORDER</Transaction_Scheduling_Policy>
-		<Overprovisioning_Ratio>0.20</Overprovisioning_Ratio>
+		<Overprovisioning_Ratio>0.05</Overprovisioning_Ratio>
 		<Bad_Block_Retirement_Enabled>true</Bad_Block_Retirement_Enabled>
 		<End_of_Life_Threshold>0.05</End_of_Life_Threshold>
-		<Unmapped_Read_Policy>INITIALIZE</Unmapped_Read_Policy>
 		<GC_Exec_Threshold>0.10000</GC_Exec_Threshold>
 		<GC_Block_Selection_Policy>GREEDY</GC_Block_Selection_Policy>
 		<Use_Copyback_for_GC>false</Use_Copyback_for_GC>
@@ -41,7 +40,7 @@
 		<Dynamic_Wearleveling_Enabled>false</Dynamic_Wearleveling_Enabled>
 		<Static_Wearleveling_Enabled>false</Static_Wearleveling_Enabled>
 		<Static_Wearleveling_Threshold>50</Static_Wearleveling_Threshold>
-		<Preferred_suspend_erase_time_for_read>700000</Preferred_suspend_erase_time_for_read>
+		<Prefered_suspend_erase_time_for_read>700000</Prefered_suspend_erase_time_for_read>
 		<Preferred_suspend_erase_time_for_write>700000</Preferred_suspend_erase_time_for_write>
 		<Preferred_suspend_write_time_for_read>100000</Preferred_suspend_write_time_for_read>
 		<Flash_Channel_Count>2</Flash_Channel_Count>
@@ -49,10 +48,10 @@
 		<Channel_Transfer_Rate>333</Channel_Transfer_Rate>
 		<Chip_No_Per_Channel>1</Chip_No_Per_Channel>
 		<Flash_Comm_Protocol>NVDDR2</Flash_Comm_Protocol>
-		
-		<!-- RAID settings -->
+
+
 		<SSD_Count>4</SSD_Count>
-		<!-- Debug comparison: one 16 MiB SWANS zone is exactly one RAID0 stripe. -->
+
 		<Stripe_Unit_LBA>32768</Stripe_Unit_LBA>
 		<SWANS_Enabled>true</SWANS_Enabled>
 		<SWANS_Zone_Size_LBA>32768</SWANS_Zone_Size_LBA>
@@ -73,7 +72,7 @@
 		<Flash_Parameter_Set>
 			<Flash_Technology>TLC</Flash_Technology>
 			<CMD_Suspension_Support>ERASE</CMD_Suspension_Support>
-			<!-- SWANS paper Table II: read 25 us, program 200 us, erase 1.5 ms. -->
+
 			<Page_Read_Latency_LSB>25000</Page_Read_Latency_LSB>
 			<Page_Read_Latency_CSB>25000</Page_Read_Latency_CSB>
 			<Page_Read_Latency_MSB>25000</Page_Read_Latency_MSB>
@@ -81,17 +80,17 @@
 			<Page_Program_Latency_CSB>200000</Page_Program_Latency_CSB>
 			<Page_Program_Latency_MSB>200000</Page_Program_Latency_MSB>
 			<Block_Erase_Latency>1500000</Block_Erase_Latency>
-			<!-- Accelerated endurance/debug setting agreed for SWANS on/off validation. -->
+
 			<Block_PE_Cycles_Limit>25</Block_PE_Cycles_Limit>
 			<Suspend_Erase_Time>700000</Suspend_Erase_Time>
 			<Suspend_Program_Time>100000</Suspend_Program_Time>
 			<Die_No_Per_Chip>4</Die_No_Per_Chip>
 			<Plane_No_Per_Die>4</Plane_No_Per_Die>
-			<!-- 2048 blocks/plane gives 32 GiB raw capacity per SSD. -->
+
 			<Block_No_Per_Plane>2048</Block_No_Per_Plane>
 			<Page_No_Per_Block>128</Page_No_Per_Block>
 			<Page_Capacity>4096</Page_Capacity>
 			<Page_Metadat_Capacity>448</Page_Metadat_Capacity>
 		</Flash_Parameter_Set>
-	</Device_Parameter_Set>
+	<SWANS_State_Evaluation>WRITE_STDDEV</SWANS_State_Evaluation><SWANS_Migration_Mode>EAGER</SWANS_Migration_Mode><op_zone_migration>false</op_zone_migration><SWANS_Zone_Selection>SSD_POPULARITY</SWANS_Zone_Selection><SWANS_Zone_Popularity_Mode>HALF_EPOCH</SWANS_Zone_Popularity_Mode><SWANS_Zone_Popularity_Period>40000000000</SWANS_Zone_Popularity_Period><End_of_Life_Mode>GC_NO_SPACE</End_of_Life_Mode><SWANS_TEC_TH_Precautionary_PctPoint>5</SWANS_TEC_TH_Precautionary_PctPoint><SWANS_TEC_TH_Critical_PctPoint>10</SWANS_TEC_TH_Critical_PctPoint><Trace_Read_Initialization_Enabled>true</Trace_Read_Initialization_Enabled><SWANS_TEC_Scope>MIGRATION_ONLY</SWANS_TEC_Scope></Device_Parameter_Set>
 </Execution_Parameter_Set>

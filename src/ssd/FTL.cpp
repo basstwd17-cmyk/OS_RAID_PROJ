@@ -400,6 +400,7 @@ namespace SSD_Components
 					stat->Address_distribution_type = Utils::Address_Distribution_Type::RANDOM_UNIFORM;
 				}
 
+				decision_dist_type = stat->Address_distribution_type;
 				Utils::RandomGenerator* random_address_generator = new Utils::RandomGenerator(preconditioning_seed++);
 				unsigned int size = stat->Average_request_size_sector;
 				LHA_type start_LHA = 0;

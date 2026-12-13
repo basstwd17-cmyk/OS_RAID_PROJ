@@ -43,6 +43,8 @@ public:
 	double Overprovisioning_Ratio;//The ratio of spare space with respect to the whole available storage space of SSD
 	bool Bad_Block_Retirement_Enabled;//Retire blocks permanently after they reach Block_PE_Cycles_Limit
 	double End_of_Life_Threshold;//Remaining OP ratio at/below which the SSD reaches EOL
+    bool Trace_Read_Initialization_Enabled = false;
+    std::string SWANS_TEC_Scope = "FULL_POLICY";
 	std::string End_of_Life_Mode = "OP_RATIO";
 	double End_of_Life_TEC_Threshold_Percent = 100.0;
 	std::string Unmapped_Read_Policy = "INITIALIZE";

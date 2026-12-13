@@ -21,6 +21,12 @@ double population_sd(const std::vector<double>& values)
 void RAID_Device::Configure_telemetry_output(const std::string& prefix)
 {
     if (ssd_configs[0].SWANS_Enabled) {
+        task_progress.open(prefix + ".task_progress.csv");
+        if (!task_progress) throw std::runtime_error("Cannot open task progress output");
+        task_progress << "time_ns,task_sequence,phase,completed_copy_read_sectors,completed_copy_write_sectors,discarded_source_range_sectors\n";
+        raid_controller->Progress_event = [this](uint64_t seq, const std::string& phase, uint64_t reads, uint64_t writes, uint64_t discards) {
+            task_progress << Simulator->Time() << ',' << seq << ',' << phase << ',' << reads << ',' << writes << ',' << discards << '\n';
+        };
         migration_events.open(prefix + ".migrations.csv", std::ios::out | std::ios::trunc);
         if (!migration_events) throw std::runtime_error("Cannot open migration event output");
         migration_events << "sample,event,time_ns,time_s,migration_sequence,status,execution_mode,forced_drain,force_reason,force_time_s,start_time_s,end_time_s,elapsed_s,duration_s,previous_migration_sequence,seconds_since_previous_start,seconds_since_previous_end,previous_migration_duration_s,source_ssd,destination_ssd,source_zone,destination_zone,reserve_zone,space_mode,reverse_source_ssd,reverse_destination_ssd,reverse_source_zone,reverse_destination_zone,ssd_id,host_write_bytes_attributed,host_write_units,completed_nand_programmed_bytes,completed_nand_page_programs,completed_nand_block_erases,block_erase_min,block_erase_max,block_erase_mean,block_erase_sd,erase_limit,mean_erase_wear_percent,max_erase_wear_percent,tec_valid,tec,tec_wear_percent,bad_blocks,bad_block_wear_percent,remaining_op_ratio\n";
@@ -167,8 +173,8 @@ void RAID_Device::Write_snapshot_XML(const std::string& tag, const Snapshot& s, 
     w.Write_open_tag(tag);
     w.Write_attribute_string("Time_ns", std::to_string(s.Time));
     w.Write_attribute_string("End_of_Life_Mode", ssd_configs[0].End_of_Life_Mode);
-    w.Write_attribute_string("End_of_Life_Threshold_Unit", ssd_configs[0].End_of_Life_Mode == "TEC" ? "percent" : "remaining_op_ratio");
-    w.Write_attribute_string("End_of_Life_Active_Threshold", std::to_string(ssd_configs[0].End_of_Life_Mode == "TEC"
+    w.Write_attribute_string("End_of_Life_Threshold_Unit", ssd_configs[0].End_of_Life_Mode == "GC_NO_SPACE" ? "not_applicable" : ssd_configs[0].End_of_Life_Mode == "TEC" ? "percent" : "remaining_op_ratio");
+    w.Write_attribute_string("End_of_Life_Active_Threshold", ssd_configs[0].End_of_Life_Mode == "GC_NO_SPACE" ? "not_applicable" : std::to_string(ssd_configs[0].End_of_Life_Mode == "TEC"
         ? ssd_configs[0].End_of_Life_TEC_Threshold_Percent : ssd_configs[0].End_of_Life_Threshold));
     w.Write_attribute_string("Completed_Host_Requests", std::to_string(s.Host.Completed_requests));
     w.Write_attribute_string("Completed_Host_Write_Requests", std::to_string(s.Host.Completed_write_requests));

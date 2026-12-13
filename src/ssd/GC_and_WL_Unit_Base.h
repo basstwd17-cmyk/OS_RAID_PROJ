@@ -61,6 +61,7 @@ namespace SSD_Components
 		void Update_gc_thresholds_for_plane(const NVM::FlashMemory::Physical_Page_Address& plane_address);
 		bool Use_dynamic_wearleveling();
 		bool Use_static_wearleveling();
+        bool Has_reclaimable_victim(const NVM::FlashMemory::Physical_Page_Address&);
 		bool Stop_servicing_writes(const NVM::FlashMemory::Physical_Page_Address& plane_address);
 	protected:
 		GC_Block_Selection_Policy_Type block_selection_policy;

@@ -195,19 +195,20 @@ inline void Input_Stream_Manager_NVMe::inform_host_request_completed(stream_id_t
 
 void Input_Stream_Manager_NVMe::segment_user_request(User_Request *user_request)
 {
-	LHA_type lsa = user_request->Start_LBA;
-	unsigned int req_size = user_request->SizeInSectors;
+    LHA_type lsa=user_request->Start_LBA;
+    unsigned int req_size=user_request->SizeInSectors;
+    const auto* stream=static_cast<Input_Stream_NVMe*>(input_streams[user_request->Stream_id]);
+    if (!req_size || lsa<stream->Start_logical_sector_address || lsa>stream->End_logical_sector_address
+        || uint64_t(req_size-1)>stream->End_logical_sector_address-lsa)
+        throw std::out_of_range("NVMe request outside stream range: stream="+std::to_string(user_request->Stream_id)
+            +" LBA="+std::to_string(lsa)+" sectors="+std::to_string(req_size));
 
 	page_status_type access_status_bitmap = 0;
 	unsigned int handled_sectors_count = 0;
 	unsigned int transaction_size = 0;
 	while (handled_sectors_count < req_size)
 	{
-		//Check if LSA is in the correct range allocted to the stream
-		if (lsa < ((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->Start_logical_sector_address || lsa > ((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->End_logical_sector_address)
-		{
-			lsa = ((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->Start_logical_sector_address + (lsa % (((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->End_logical_sector_address - (((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->Start_logical_sector_address)));
-		}
+
 		LHA_type internal_lsa = lsa - ((Input_Stream_NVMe *)input_streams[user_request->Stream_id])->Start_logical_sector_address; //For each flow, all lsa's should be translated into a range starting from zero
 
 		transaction_size = host_interface->sectors_per_page - (unsigned int)(lsa % host_interface->sectors_per_page);

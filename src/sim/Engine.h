@@ -25,7 +25,11 @@ namespace MQSimEngine {
 		
 		static Engine* Instance();
 		sim_time_type Time();
-		Sim_Event* Register_sim_event(sim_time_type fireTime, Sim_Object* targetObject, void* parameters = NULL, int type = 0);
+		Sim_Event* Register_sim_event(sim_time_type fireTime, Sim_Object* targetObject, void* parameters = NULL, int type = 0, bool progress = true);
+        bool Has_pending_progress_events() const { return pending_progress_events != 0; }
+        void Promote_to_progress_event(Sim_Event* event);
+        void Connect_progress_quiescence(const void* owner, const std::function<void()>& handler) { quiescence_handlers[owner] = handler; }
+        void Disconnect_progress_quiescence(const void* owner) { quiescence_handlers.erase(owner); }
 		void Ignore_sim_event(Sim_Event*);
 		void Reset();
 		void AddObject(Sim_Object* obj);
@@ -44,6 +48,8 @@ namespace MQSimEngine {
 		bool stop;
 		bool started;
 		std::function<void(sim_time_type)> time_observer;
+        uint64_t pending_progress_events = 0;
+        std::unordered_map<const void*, std::function<void()>> quiescence_handlers;
 		static Engine* _instance;
 	};
 }

@@ -21,6 +21,8 @@ namespace MQSimEngine
 		_sim_time = 0;
 		stop = false;
 		started = false;
+		pending_progress_events = 0;
+        quiescence_handlers.clear();
 		time_observer = std::function<void(sim_time_type)>();
 		Utils::Logical_Address_Partitioning_Unit::Reset();
 		SSD_Components::Device_Lifecycle_Monitor::Reset();
@@ -95,9 +97,20 @@ namespace MQSimEngine
 			_sim_time = ev->Fire_time;
 
 			while (ev != NULL) {
+                const bool had_progress = pending_progress_events != 0;
+                if (!ev->Ignore && ev->Counts_as_progress) {
+                    if (!pending_progress_events) throw std::logic_error("Progress event bookkeeping underflow");
+                    --pending_progress_events;
+                    ev->Counts_as_progress = false;
+                }
 				if(!ev->Ignore) {
 					ev->Target_sim_object->Execute_simulator_event(ev);
 				}
+                if (!stop && had_progress && pending_progress_events == 0) {
+                    // Final NAND/PCIe/migration completion has drained globally.
+                    // Observers may schedule one allocation retry, never a busy poll.
+                    for (const auto& handler : quiescence_handlers) handler.second();
+                }
 				Sim_Event* consumed_event = ev;
 				ev = ev->Next_event;
 				delete consumed_event;
@@ -130,9 +143,11 @@ namespace MQSimEngine
 		return _sim_time;
 	}
 
-	Sim_Event* Engine::Register_sim_event(sim_time_type fireTime, Sim_Object* targetObject, void* parameters, int type)
+	Sim_Event* Engine::Register_sim_event(sim_time_type fireTime, Sim_Object* targetObject, void* parameters, int type, bool progress)
 	{
 		Sim_Event* ev = new Sim_Event(fireTime, targetObject, parameters, type);
+        ev->Counts_as_progress = progress;
+        if (progress) ++pending_progress_events;
 		DEBUG("RegisterEvent " << fireTime << " " << targetObject)
 		_EventList->Insert_sim_event(ev);
 		return ev;
@@ -140,8 +155,20 @@ namespace MQSimEngine
 
 	void Engine::Ignore_sim_event(Sim_Event* ev)
 	{
+        if (!ev->Ignore && ev->Counts_as_progress) {
+            if (!pending_progress_events) throw std::logic_error("Canceled progress event bookkeeping underflow");
+            --pending_progress_events; ev->Counts_as_progress = false;
+        }
 		ev->Ignore = true;
 	}
+
+    void Engine::Promote_to_progress_event(Sim_Event* event)
+    {
+        if (event && !event->Ignore && !event->Counts_as_progress) {
+            event->Counts_as_progress = true;
+            ++pending_progress_events;
+        }
+    }
 
 	bool Engine::Is_integrated_execution_mode()
 	{

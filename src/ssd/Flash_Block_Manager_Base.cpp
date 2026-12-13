@@ -1,3 +1,4 @@
+#include <limits>
 #include "Flash_Block_Manager.h"
 #include "Device_Lifecycle_Monitor.h"
 #include <cmath>
@@ -144,6 +145,36 @@ namespace SSD_Components
 		Erase_transaction = NULL;
 	}
 
+    void Flash_Block_Manager_Base::Initialize_trace_page(stream_id_type stream, NVM::FlashMemory::Physical_Page_Address& address)
+    {
+        if (Simulator->Has_started()) throw std::logic_error("Trace initialization after simulator start");
+        auto* plane=Get_plane_bookkeeping_entry(address);
+        auto*& frontier=plane->Data_wf[stream];
+        const uint64_t need=frontier->Current_page_write_index==pages_no_per_block;
+        if(plane->Free_block_pool.size()<need+1)
+            throw std::runtime_error("Trace initialization cannot preserve GC reserve: SSD="+device_id
+                +" plane="+std::to_string(address.ChannelID)+":"+std::to_string(address.ChipID)+":"
+                +std::to_string(address.DieID)+":"+std::to_string(address.PlaneID));
+        if(need)frontier=plane->Get_a_free_block(stream,false);
+        address.BlockID=frontier->BlockID;address.PageID=frontier->Current_page_write_index++;
+        ++plane->Valid_pages_count;--plane->Free_pages_count;
+        plane->Check_bookkeeping_correctness(address);
+    }
+
+    void Flash_Block_Manager_Base::Initialize_translation_page(stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& address)
+    {
+        // Initial mapping pages are simulator metadata, not submitted Programs.
+        // Allocate their real capacity/OOB location without creating in-flight I/O.
+        auto plane = Get_plane_bookkeeping_entry(address);
+        address.BlockID = plane->Translation_wf[stream_id]->BlockID;
+        address.PageID = plane->Translation_wf[stream_id]->Current_page_write_index++;
+        ++plane->Valid_pages_count;
+        --plane->Free_pages_count;
+        if (plane->Translation_wf[stream_id]->Current_page_write_index == pages_no_per_block)
+            plane->Translation_wf[stream_id] = plane->Get_a_free_block(stream_id, true);
+        plane->Check_bookkeeping_correctness(address);
+    }
+
 	Block_Pool_Slot_Type* PlaneBookKeepingType::Get_a_free_block(stream_id_type stream_id, bool for_mapping_data)
 	{
 		Block_Pool_Slot_Type* new_block = NULL;
@@ -206,19 +237,28 @@ namespace SSD_Components
 		return plane_record->Blocks[max_erased_block].Erase_count - plane_record->Blocks[min_erased_block].Erase_count;
 	}
 
-	flash_block_ID_type Flash_Block_Manager_Base::Get_coldest_block_id(const NVM::FlashMemory::Physical_Page_Address& plane_address)
-	{
-		unsigned int min_erased_block = 0;
-		PlaneBookKeepingType *plane_record = &plane_manager[plane_address.ChannelID][plane_address.ChipID][plane_address.DieID][plane_address.PlaneID];
-
-		for (unsigned int i = 1; i < block_no_per_plane; i++) {
-			if (plane_record->Blocks[i].Erase_count < plane_record->Blocks[min_erased_block].Erase_count) {
-				min_erased_block = i;
-			}
-		}
-		
-		return min_erased_block;
-	}
+    flash_block_ID_type Flash_Block_Manager_Base::Get_coldest_block_id(const NVM::FlashMemory::Physical_Page_Address& plane_address)
+    {
+        auto plane = Get_plane_bookkeeping_entry(plane_address);
+        flash_block_ID_type candidate = block_no_per_plane;
+        unsigned int minimum_erase = std::numeric_limits<unsigned int>::max();
+        for (flash_block_ID_type id = 0; id < block_no_per_plane; ++id)
+            minimum_erase = std::min(minimum_erase, plane->Blocks[id].Erase_count);
+        for (flash_block_ID_type id = 0; id < block_no_per_plane; ++id) {
+            const auto &block = plane->Blocks[id];
+            // Static WL moves allocated live data. An unowned/free block is not
+            // a cold-data victim and must never remain in both GC and Free pools.
+            if (block.Erase_count != minimum_erase || block.Is_bad || block.Stream_id >= total_concurrent_streams_no || block.Has_ongoing_gc_wl
+                || block.Ongoing_user_program_count || block.Current_page_write_index <= block.Invalid_page_count)
+                continue;
+            bool frontier = false;
+            for (unsigned sid = 0; sid < total_concurrent_streams_no; ++sid)
+                frontier |= &block == plane->Data_wf[sid] || &block == plane->GC_wf[sid] || &block == plane->Translation_wf[sid];
+            if (frontier || plane->Ongoing_erase_operations.count(id)) continue;
+            if (candidate == block_no_per_plane || block.Erase_count < plane->Blocks[candidate].Erase_count) candidate = id;
+        }
+        return candidate;
+    }
 
 	PlaneBookKeepingType* Flash_Block_Manager_Base::Get_plane_bookkeeping_entry(const NVM::FlashMemory::Physical_Page_Address& plane_address)
 	{
@@ -320,10 +360,51 @@ namespace SSD_Components
 		return true;
 	}
 
+    bool Flash_Block_Manager_Base::Has_pending_flash_operations() const
+    {
+        // A completion in another plane can publish/invalidate mapping here.
+        // Do not mistake any outstanding NAND operation for terminal exhaustion.
+        for (unsigned c=0;c<channel_count;++c) for (unsigned w=0;w<chip_no_per_channel;++w)
+            for (unsigned d=0;d<die_no_per_chip;++d) for (unsigned p=0;p<plane_no_per_die;++p) {
+                const auto& plane = plane_manager[c][w][d][p];
+                if (!plane.Ongoing_erase_operations.empty()) return true;
+                for (unsigned b=0;b<block_no_per_plane;++b) {
+                    const auto& block = plane.Blocks[b];
+                    if (block.Has_ongoing_gc_wl || block.Ongoing_user_read_count || block.Ongoing_user_program_count) return true;
+                }
+            }
+        return false;
+    }
+
+    void Flash_Block_Manager_Base::Report_gc_space_exhaustion(const NVM::FlashMemory::Physical_Page_Address& address, uint64_t required)
+    {
+        if (!Uses_gc_space_eol() || eol_reached) return;
+        Device_Lifecycle_Status evidence;
+        evidence.Device_id = device_id; evidence.Time = Simulator->Time();
+        evidence.Reason = "GC_NO_SPACE";
+        evidence.Bad_block_count = bad_block_count; evidence.Total_block_count = total_block_count;
+        evidence.Remaining_usable_blocks = Get_remaining_usable_block_count(); evidence.Remaining_op_ratio = Get_current_op_ratio();
+        evidence.Plane = std::to_string(address.ChannelID)+":"+std::to_string(address.ChipID)+":"+std::to_string(address.DieID)+":"+std::to_string(address.PlaneID);
+        const auto* target = Get_plane_bookkeeping_entry(address);
+        evidence.Plane_free_blocks = target->Free_block_pool.size(); evidence.Plane_free_pages = target->Free_pages_count;
+        evidence.Required_free_blocks = required;
+        for (unsigned c=0;c<channel_count;++c) for (unsigned w=0;w<chip_no_per_channel;++w)
+            for (unsigned d=0;d<die_no_per_chip;++d) for (unsigned p=0;p<plane_no_per_die;++p) {
+                const auto& plane = plane_manager[c][w][d][p];
+                evidence.Free_blocks += plane.Free_block_pool.size();
+                for (unsigned b=0;b<block_no_per_plane;++b) {
+                    const auto& block = plane.Blocks[b]; evidence.Erase_count += block.Erase_count;
+                    if (&plane == target) { evidence.Plane_erase_count += block.Erase_count; evidence.Plane_bad_blocks += block.Is_bad; }
+                }
+            }
+        eol_reached = true;
+        Device_Lifecycle_Monitor::Report_end_of_life(evidence);
+    }
+
 	void Flash_Block_Manager_Base::Configure_end_of_life(const std::string& mode, double tec_threshold_percent)
 	{
-		if (mode != "OP_RATIO" && mode != "TEC")
-			throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO or TEC");
+		if (mode != "OP_RATIO" && mode != "TEC" && mode != "GC_NO_SPACE")
+			throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO, TEC or GC_NO_SPACE");
 		if (mode == "OP_RATIO" && (!std::isfinite(end_of_life_threshold)
 			|| end_of_life_threshold < 0 || end_of_life_threshold >= overprovisioning_ratio))
 			throw std::invalid_argument("Invalid OP EOL threshold");
@@ -339,7 +420,7 @@ namespace SSD_Components
 	void Flash_Block_Manager_Base::Check_end_of_life()
 	{
 		const double remaining_op_ratio = Get_current_op_ratio();
-		bool reached = remaining_op_ratio <= end_of_life_threshold;
+		bool reached = end_of_life_mode == "OP_RATIO" && remaining_op_ratio <= end_of_life_threshold;
 		if (end_of_life_mode == "TEC") {
 			const auto& wear = Get_wear_snapshot();
 			if (!wear.Valid) throw std::runtime_error(wear.Error);
@@ -348,7 +429,7 @@ namespace SSD_Components
 		if (!eol_reached && reached) {
 			eol_reached = true;
 			Device_Lifecycle_Monitor::Report_end_of_life(device_id, Simulator->Time(), bad_block_count,
-				total_block_count, Get_remaining_usable_block_count(), remaining_op_ratio);
+				total_block_count, Get_remaining_usable_block_count(), remaining_op_ratio, end_of_life_mode);
 		}
 	}
 }

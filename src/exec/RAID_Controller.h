@@ -48,6 +48,7 @@ public:
 		LHA_type total_logical_lha_count, bool reserve_zone = false, LHA_type backend_lha_count = 0);
 
 	void Set_backend_ssds(const std::vector<SSD_Device*>& ssds);
+    void Register_trace_initial_sector(stream_id_type stream, LHA_type host_lba);
 	void Register_preconditioned_data(unsigned int sectors_per_page);
 	void Configure_wear_policy(const std::string& metric, const std::string& trigger,
 		const std::string& selection, double precautionary, double critical);
@@ -83,11 +84,13 @@ public:
 	Observation Get_observation();
 	std::function<void(const std::string&, uint64_t)> Observation_event;
 	std::function<bool()> Host_has_pending_io;
+    std::function<void(uint64_t, const std::string&, uint64_t, uint64_t, uint64_t)> Progress_event;
 
 	struct Swans_Migration_Record
 	{
 		double Source_wear = 0, Destination_wear = 0, Wear_average = 0, Wear_threshold = 0;
 		uint64_t Sequence = 0;
+        uint64_t Completed_copy_read_sectors=0, Completed_copy_write_sectors=0, Discarded_range_sectors=0;
 		sim_time_type Start_time = 0;
 		sim_time_type End_time = 0;
 		std::string Status = "ACTIVE";
@@ -232,6 +235,7 @@ private:
 	sim_time_type swans_epoch_migration;
 	sim_time_type swans_poll_interval;
 	sim_time_type next_policy_evaluation_time;
+    uint64_t last_migration_evaluation_host_bytes = 0;
 	MQSimEngine::Sim_Event* swans_scheduled_event;
 	sim_time_type swans_scheduled_event_time;
 	RAID_Policy::PolicyState swans_policy_state;
@@ -262,7 +266,7 @@ private:
 	std::vector<RAID_Policy::MigrationTask> Build_migration_tasks(const std::vector<RAID_Policy::MigrationOp>& ops) const;
 	bool Has_inflight_user_io_on_migrating_zone() const;
 	void Handle_end_of_life();
-	void Schedule_swans_event(sim_time_type fire_time);
+	void Schedule_swans_event(sim_time_type fire_time, bool progress = true);
 	void Evaluate_swans_policy(sim_time_type now);
 	bool Start_swans_migrations(const std::vector<RAID_Policy::MigrationOp>& ops, sim_time_type now);
 	void Handle_swans_event();

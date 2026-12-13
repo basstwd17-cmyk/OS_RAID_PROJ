@@ -168,8 +168,12 @@ bool MigrationExecutor::Lazy_copy_completed(const io_request_id_type& id)
 {
     if (!lazy.Active || id.empty() || lazy.Copy_id != id) return false;
     lazy.Copy_id.clear();
-    if (lazy.Phase == LazyPhase::READ) lazy.Phase = LazyPhase::WRITE;
+    if (lazy.Phase == LazyPhase::READ) {
+        if (Task_progress) Task_progress(lazy.Task.Op.Hot_zone, lazy.Cold ? "COLD_READ" : "HOT_READ", lazy.Runs.at(lazy.Run_index).Lba_count, 0, 0);
+        lazy.Phase = LazyPhase::WRITE;
+    }
     else if (lazy.Phase == LazyPhase::WRITE) {
+        if (Task_progress) Task_progress(lazy.Task.Op.Hot_zone, lazy.Cold ? "COLD_WRITE" : "HOT_WRITE", 0, lazy.Runs.at(lazy.Run_index).Lba_count, 0);
         ++lazy.Run_index;
         lazy.Phase = lazy.Run_index < lazy.Runs.size() ? LazyPhase::READ : LazyPhase::DISCARD;
     } else throw std::logic_error("Unexpected lazy copy completion");
@@ -189,6 +193,7 @@ void MigrationExecutor::Lazy_poll(ZoneDirectory& directory, const SubmitCopyFunc
             if (!discard || !discard(plan, 0)) return;
             ++discarded_source_blocks;
             discarded_source_sectors += plan.Lba_count;
+            if (Task_progress) Task_progress(lazy.Task.Op.Hot_zone, "HOST_OVERWRITE_DISCARD", 0, 0, plan.Lba_count);
             lazy.Pending_host_discards.pop_front();
         }
         lazy.Host_discard_ready = false;
@@ -203,6 +208,7 @@ void MigrationExecutor::Lazy_poll(ZoneDirectory& directory, const SubmitCopyFunc
         lazy.Moved[lazy.Page] = true;
         ++grabbed_blocks; ++restored_blocks; ++discarded_source_blocks;
         discarded_source_sectors += plan.Lba_count;
+        if (Task_progress) Task_progress(lazy.Task.Op.Hot_zone, lazy.Cold ? "COLD_DISCARD" : "HOT_DISCARD", 0, 0, plan.Lba_count);
         if (!lazy.Cold) ++lazy_copied_pages;
         lazy.Phase = LazyPhase::IDLE;
     }

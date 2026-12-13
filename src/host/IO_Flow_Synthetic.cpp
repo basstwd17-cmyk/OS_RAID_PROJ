@@ -206,9 +206,9 @@ IO_Flow_Synthetic::IO_Flow_Synthetic(const sim_object_id_type &name, uint16_t fl
 		}
 
 		if (generator_type == Utils::Request_Generator_Type::BANDWIDTH) {
-			Simulator->Register_sim_event((sim_time_type)random_time_interval_generator->Exponential((double)Average_inter_arrival_time_nano_sec), this, 0, 0);
+			Simulator->Register_sim_event((sim_time_type)random_time_interval_generator->Exponential((double)Average_inter_arrival_time_nano_sec), this, 0, 0, false);
 		} else {
-			Simulator->Register_sim_event((sim_time_type)1, this, 0, 0);
+			Simulator->Register_sim_event((sim_time_type)1, this, 0, 0, false);
 		}
 	}
 
@@ -222,7 +222,7 @@ IO_Flow_Synthetic::IO_Flow_Synthetic(const sim_object_id_type &name, uint16_t fl
 			Host_IO_Request* req = Generate_next_request();
 			if (req != NULL) {
 				Submit_io_request(req);
-				Simulator->Register_sim_event(Simulator->Time() + (sim_time_type)random_time_interval_generator->Exponential((double)Average_inter_arrival_time_nano_sec), this, 0, 0);
+				Simulator->Register_sim_event(Simulator->Time() + (sim_time_type)random_time_interval_generator->Exponential((double)Average_inter_arrival_time_nano_sec), this, 0, 0, false);
 			}
 		} else {
 			for (unsigned int i = 0; i < average_number_of_enqueued_requests; i++) {

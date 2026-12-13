@@ -54,7 +54,7 @@ void WearLevelingPolicy::Configure_metric(const std::string& m, const std::strin
 
 void WearLevelingPolicy::Update_wear(const WearSnapshot& w)
 {
-	if (metric == "TEC" && !w.Is_valid(ssd_count)) throw std::runtime_error("Invalid TEC wear snapshot");
+	if ((metric == "TEC" || trigger == "DYNAMIC_WEAR") && !w.Is_valid(ssd_count)) throw std::runtime_error("Invalid TEC wear snapshot");
 	live_wear = w;
 }
 
@@ -234,7 +234,7 @@ MigrationOp WearLevelingPolicy::Plan_migration(const ZoneDirectory& directory, u
 }
 
 PolicyDecision WearLevelingPolicy::Evaluate(const ZoneDirectory& directory, const WearSnapshot& wear,
-	const MigrationOp* active)
+	const MigrationOp* active, bool allow_migration)
 {
 	PolicyDecision decision;	// 바로 NORMAL 처리 (초기화x,ssd1개,zonedirectory 미초기화면)
 	if (!initialized || ssd_count < 2 || !directory.Is_initialized()) {
@@ -280,7 +280,7 @@ PolicyDecision WearLevelingPolicy::Evaluate(const ZoneDirectory& directory, cons
 			decision.Redirect.Cold_ssd = write_cold;
 		}
 	};
-	if (!migrate) {
+	if (!migrate || !allow_migration) {
 		apply_placement();
 		current_state = decision.State;
 		Reset_epoch();

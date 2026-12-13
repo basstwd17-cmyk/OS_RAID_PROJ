@@ -305,6 +305,7 @@ int main(int argc, char* argv[])
 		{
 			Host_System host(&exec_params->Host_Configuration, exec_params->SSD_Device_Configuration.Enabled_Preconditioning, raid_device->Get_host_interface());
 			host.Attach_storage_device(raid_device);
+            raid_device->Prepare_trace_data(host.Get_io_flows());
 
 			Simulator->Start_simulation(); // 시뮬레이션 시작
 

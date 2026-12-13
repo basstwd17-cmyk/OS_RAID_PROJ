@@ -42,6 +42,13 @@ namespace SSD_Components
 		data_timestamp_type TimeStamp;
 	};
 
+    struct Mapping_Writeback {
+        NVM_Transaction_Flash_WR* Transaction = nullptr;
+        uint64_t Generation = 0;
+        std::vector<uint64_t> Versions;
+        std::vector<GMTEntryType> Metadata;
+    };
+
 	struct Barrier_Owner
 	{
 		flash_channel_ID_type Channel_id;
@@ -112,6 +119,7 @@ namespace SSD_Components
 		unsigned int CMT_entry_size;
 		unsigned int Translation_entries_per_page;
 		Cached_Mapping_Table* CMT;
+        bool Owns_CMT;
 		unsigned int No_of_inserted_entries_in_preconditioning;
 
 		/*The logical to physical address mapping of all data pages that is implemented based on the DFTL (Gupta et al., ASPLOS 2009(
@@ -127,6 +135,11 @@ namespace SSD_Components
 		std::multimap<LPA_type, NVM_Transaction_Flash*> Waiting_unmapped_program_transactions;
 		std::multimap<MVPN_type, LPA_type> ArrivingMappingEntries;
 		std::set<MVPN_type> DepartingMappingEntries;
+        std::map<MVPN_type, Mapping_Writeback> Active_mapping_writebacks;
+        std::set<MVPN_type> Pending_mapping_writebacks;
+        std::map<MVPN_type, uint64_t> Mapping_writeback_generation;
+        std::vector<uint64_t> Mapping_versions, Committed_versions;
+        std::vector<data_timestamp_type> Mapping_update_times;
 		std::map<LPA_type, std::vector<Barrier_Owner>> Locked_LPAs;//Each entry keeps the GC/WL block(s) that own the LPA barrier
 		std::map<MVPN_type, std::vector<Barrier_Owner>> Locked_MVPNs;//Each entry keeps the GC/WL block(s) that own the MVPN barrier
 			std::map<LPA_type, page_status_type> Pending_discard_masks;
@@ -165,6 +178,7 @@ namespace SSD_Components
 			unsigned int Block_no_per_plane, unsigned int Page_no_per_block, unsigned int SectorsPerPage, unsigned int PageSizeInBytes,
 			double Overprovisioning_ratio, CMT_Sharing_Mode sharing_mode = CMT_Sharing_Mode::SHARED, bool fold_large_addresses = true);
 		~Address_Mapping_Unit_Page_Level();
+        void Initialize_trace_page(stream_id_type stream, LPA_type lpa, page_status_type mask);
 		void Setup_triggers();
 		void Start_simulation();
 		void Validate_simulation_config();
@@ -201,6 +215,7 @@ namespace SSD_Components
 	private:
 		unsigned int cmt_capacity;
 		AddressMappingDomain** domains;
+        Cached_Mapping_Table* shared_cmt = nullptr;
 		unsigned int CMT_entry_size, GTD_entry_size;//In CMT MQSim stores (lpn, ppn, page status bits) but in GTD it only stores (ppn, page status bits)
 		void allocate_plane_for_user_write(NVM_Transaction_Flash_WR* transaction);
 		void allocate_page_in_plane_for_user_write(NVM_Transaction_Flash_WR* transaction, bool is_for_gc);
@@ -213,7 +228,7 @@ namespace SSD_Components
 		bool translate_lpa_to_ppa(stream_id_type streamID, NVM_Transaction_Flash* transaction);
 		bool ignore_unmapped_read(NVM_Transaction_Flash* transaction);
 		// FIFO order must not depend on heap addresses or telemetry allocations.
-		std::list<NVM_Transaction_Flash_WR*>**** Write_transactions_for_overfull_planes;
+		std::list<NVM_Transaction_Flash*>**** Write_transactions_for_overfull_planes;
 
 		void generate_flash_read_request_for_mapping_data(const stream_id_type streamID, const LPA_type lpn);
 		void generate_flash_writeback_request_for_mapping_data(const stream_id_type streamID, const LPA_type lpn);
@@ -223,11 +238,23 @@ namespace SSD_Components
 		Free_Block_Pool_Statistics free_block_pool_statistics;
 		MVPN_type get_MVPN(const LPA_type lpn, stream_id_type stream_id);
 		LPA_type get_start_LPN_in_MVP(const MVPN_type);
-		LPA_type get_end_LPN_in_MVP(const MVPN_type);
+		LPA_type get_end_LPN_in_MVP(const MVPN_type, stream_id_type);
+        void ensure_cmt_slot(stream_id_type, LPA_type);
+        void publish_dirty_mvpn(stream_id_type, MVPN_type);
 
 		bool query_cmt(NVM_Transaction_Flash* transaction);
 		PPA_type online_create_entry_for_reads(LPA_type lpa, const stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& read_address, uint64_t read_sectors_bitmap);
 		void mange_unsuccessful_translation(NVM_Transaction_Flash* transaction);
+        bool can_allocate_foreground(const NVM::FlashMemory::Physical_Page_Address&, stream_id_type, bool mapping);
+        bool try_submit_mapping_write(stream_id_type, MVPN_type);
+        uint64_t foreground_free_block_requirement(const NVM::FlashMemory::Physical_Page_Address&, stream_id_type, bool) const;
+        void audit_gc_space_exhaustion();
+        void schedule_mapping_retry();
+        bool has_mapping_retry_work() const;
+        bool retry_scheduled = false;
+        bool running_retry = false;
+        std::set<std::pair<stream_id_type, MVPN_type>> Mapping_allocations_waiting;
+
 		void manage_user_transaction_facing_barrier(NVM_Transaction_Flash* transaction);
 		void manage_mapping_transaction_facing_barrier(stream_id_type stream_id, MVPN_type mvpn, bool read);
 		bool is_lpa_locked_for_gc(stream_id_type stream_id, LPA_type lpa);
