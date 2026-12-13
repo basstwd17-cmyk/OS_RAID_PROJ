@@ -1141,6 +1141,7 @@ void RAID_Controller::Handle_swans_event()
 		swans_trace("lazy handoff skipped: target no longer has an admissible copy plan");
 	}
 
+    if (No_space_check && No_space_check()) return;
 	const bool has_inflight_user_or_background = !inflight.empty() || !subrequest_metadata_by_id.empty();
 	const bool has_epoch_writes = wear_leveling_policy.Has_epoch_writes();
 	if (migration_executor.Has_inflight()) {
@@ -1547,4 +1548,16 @@ uint64_t RAID_Controller::Get_ssd_attributed_host_write_sectors(unsigned int dis
 		return 0;
 	}
 	return per_ssd_stats[disk_id].Attributed_host_write_sectors;
+}
+
+void RAID_Controller::Observe_trace_prefill(stream_id_type stream, LHA_type global_lba)
+{
+    if (!swans_enabled) return;
+    Register_trace_initial_sector(stream, global_lba);
+}
+
+void RAID_Controller::Rebase_trace_measurement(sim_time_type offset)
+{
+    next_policy_evaluation_time += offset;
+    if (swans_scheduled_event) swans_scheduled_event_time += offset;
 }

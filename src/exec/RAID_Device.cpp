@@ -201,10 +201,13 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 		parameters->SWANS_Zone_Selection, parameters->SWANS_TEC_TH_Precautionary_PctPoint,
 		parameters->SWANS_TEC_TH_Critical_PctPoint);
 	logical_blocks_per_ssd = static_cast<double>(per_ssd_lha_count) / (page_lba_count * parameters->Flash_Parameters.Page_No_Per_Block);
+    Simulator->Set_progress_failure_checker([this]() { return Try_stop_for_gc_no_space(); });
+    raid_controller->No_space_check = [this]() { return Try_stop_for_gc_no_space(); };
 	for (unsigned int ssd_idx = 0; ssd_idx < ssds.size(); ssd_idx++) {
 		SSD_Device* ssd = ssds[ssd_idx];
 		ssd->Cache_manager->Connect_to_user_request_serviced_signal([this](SSD_Components::User_Request* sub_request) {
-			this->raid_controller->Notify_sub_request_completed(sub_request);
+			if (sub_request->Is_trace_prefill) this->Complete_trace_prefill(sub_request);
+			else this->raid_controller->Notify_sub_request_completed(sub_request);
 		});
 		ssd->Cache_manager->Connect_to_user_memory_transaction_serviced_signal([this, ssd_idx](SSD_Components::NVM_Transaction* transaction) {
 			this->raid_controller->Notify_sub_transaction_completed(ssd_idx, transaction);
@@ -291,17 +294,19 @@ void RAID_Device::Prepare_trace_data(const std::vector<Host_Components::IO_Flow_
 {
     if(Simulator->Has_started())throw std::logic_error("Trace preparation must precede Simulator start");
     const auto& config=ssd_configs.front();
-    if(config.Trace_Read_Initialization_Enabled && config.Enabled_Preconditioning)
+    if((config.Trace_Read_Initialization_Enabled || trace_prefill_enabled) && config.Enabled_Preconditioning)
         throw std::invalid_argument("Trace read initialization and Preconditioning are separate modes");
     const unsigned spp=config.Flash_Parameters.Page_Capacity/SECTOR_SIZE_IN_BYTE;
     std::vector<Host_Components::TraceAnalysis> analysis(flows.size());
     for(unsigned stream=0;stream<flows.size();++stream) {
         auto* trace=dynamic_cast<Host_Components::IO_Flow_Trace_Based*>(flows[stream]);
         if(!trace)continue;
-        analysis[stream]=trace->Analyze_input(spp,config.Trace_Read_Initialization_Enabled);
+        analysis[stream]=trace->Analyze_input(spp,config.Trace_Read_Initialization_Enabled || trace_prefill_enabled);
         trace_analyzed_requests+=analysis[stream].Requests;
     }
-    if(!config.Trace_Read_Initialization_Enabled)return;
+    // The measured NAND prefill path supersedes direct metadata placement only
+    // when explicitly enabled. Existing initialization behavior remains default.
+    if(trace_prefill_enabled || !config.Trace_Read_Initialization_Enabled)return;
     for(auto* ssd:ssds)
         static_cast<SSD_Components::Address_Mapping_Unit_Page_Level*>(static_cast<SSD_Components::FTL*>(ssd->Firmware)->Address_Mapping_Unit)->Store_mapping_table_on_flash_at_start();
     std::map<std::tuple<unsigned,stream_id_type,LPA_type>,page_status_type> initial;
@@ -336,6 +341,7 @@ void RAID_Device::Initialize_io_streams(const std::vector<Host_Components::IO_Fl
         for (auto* flow : io_flows) if (flow->Has_pending_io(Simulator->Time())) return true;
         return false;
     };
+    gc_no_space_flows = io_flows;
 	switch (Host_interface->GetType()) { // 호스트 인터페이스 타입에 따라 처리
 		case HostInterface_Types::NVME:
 			for (uint16_t flow_cntr = 0; flow_cntr < io_flows.size(); flow_cntr++) {
@@ -399,12 +405,14 @@ void RAID_Device::Validate_simulation_config()
 
 void RAID_Device::Execute_simulator_event(MQSimEngine::Sim_Event* event)
 {
+    if (event->Type == 100) Submit_trace_prefill();
 }
 
 void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWriter& xmlwriter) // Host_interface와 각 SSD들의 결과를 XML로 저장
 {
 	std::string tmp = name_prefix.empty() ? ID() : name_prefix + ".RAIDDevice";
 	xmlwriter.Write_open_tag(tmp);
+	if (trace_prefill_enabled) Report_trace_prefill(tmp, xmlwriter);
 	Snapshot final_snapshot = eol_captured ? eol_snapshot : Capture_snapshot(Simulator->Time(), true);
 	if (telemetry_enabled) Emit_snapshot("final", 0, final_snapshot);
 	telemetry.flush();
@@ -412,7 +420,9 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	xmlwriter.Write_attribute_string("Telemetry_Sample_Count", std::to_string(telemetry_samples));
 	xmlwriter.Write_attribute_string("Telemetry_Period_ns", std::to_string(telemetry_period));
 	xmlwriter.Write_attribute_string("Termination_Reason", eol_captured ? "EOL" : "EVENT_QUEUE_EMPTY");
-	xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics", "FIRST_CONFIGURED_EOL_EVENT_IMMEDIATE_STOP_NO_DRAIN");
+    xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics",
+        SSD_Components::Device_Lifecycle_Monitor::Get_status().Reason == "GC_NO_SPACE"
+        ? "PROVEN_GC_NO_SPACE_NO_SUCCESSFUL_COMPLETION_SYNTHESIZED" : "FIRST_CONFIGURED_EOL_EVENT_IMMEDIATE_STOP_NO_DRAIN");
 	Write_snapshot_XML(tmp + ".FinalSnapshot", final_snapshot, xmlwriter);
 	if (eol_captured) Write_snapshot_XML(tmp + ".EOLSnapshot", eol_snapshot, xmlwriter);
 	if (Host_interface != nullptr && RAID_REPORT_INCLUDE_HOST_INTERFACE) {
@@ -433,6 +443,8 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 		std::string eol_tag = tmp + ".EndOfLife";
 		xmlwriter.Write_open_tag(eol_tag);
 		xmlwriter.Write_attribute_string("EOL_Triggered", eol_status.Triggered ? "true" : "false");
+        xmlwriter.Write_attribute_string("EOL_Category", SSD_Components::Device_Lifecycle_Monitor::Reason_name(eol_status.Reason));
+        Report_gc_no_space_XML(xmlwriter);
 		xmlwriter.Write_attribute_string("First_EOL_SSD_ID", eol_status.Device_id);
 		xmlwriter.Write_attribute_string("EOL_Time", std::to_string(eol_status.Time));
 		xmlwriter.Write_attribute_string("EOL_Bad_Block_Count", std::to_string(eol_status.Bad_block_count));
@@ -533,6 +545,10 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 					}
 				}
 			}
+            if (trace_prefill_enabled) {
+                ssd_flash_page_programs -= trace_prefill_baseline.SSDs[ssd_idx].Programs;
+                ssd_flash_page_erases -= trace_prefill_baseline.SSDs[ssd_idx].Erases;
+            }
 			unsigned long long host_write_bytes_to_ssd = raid_controller == nullptr ? 0 :
 				(unsigned long long)raid_controller->Get_ssd_subrequest_write_sectors(ssd_idx) * (unsigned long long)SECTOR_SIZE_IN_BYTE;
 			unsigned long long attributed_host_write_bytes_to_ssd = raid_controller == nullptr ? 0 :
@@ -633,7 +649,9 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	}
 	if (RAID_REPORT_INCLUDE_BACKEND_SSD_DETAILS) {
 		for (unsigned int i = 0; i < ssds.size(); i++) {
+            if (trace_prefill_enabled) xmlwriter.Write_open_tag(tmp + ".Lifetime_Including_Initialization");
 			ssds[i]->Report_results_in_XML(tmp + ".SSD_" + std::to_string(i), xmlwriter);
+            if (trace_prefill_enabled) xmlwriter.Write_close_tag();
 		}
 	}
 	xmlwriter.Write_close_tag();

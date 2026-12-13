@@ -37,4 +37,4 @@ uses unqualified g++ and -O3 -g; it is not this Windows Debug entry point.
 Large traces, logs, temporary experiment XML and binaries are intentionally
 omitted. Use external workloads or the existing examples. Existing tracked
 defaults remain; the optional prefill flag is off. See
-[integration and validation](docs/mapping-prefill-gc-eol.md).
+[integration and validation](docs/tec-lazy-integration.md).

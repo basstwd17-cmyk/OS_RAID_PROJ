@@ -63,6 +63,7 @@ public:
 		* be mixes of reads, writes, and erases.
 		*/
 	virtual void Schedule() = 0;
+	virtual uint64_t Pending_transaction_count() const { return opened_scheduling_reqs > 0 ? transaction_receive_slots.size() : 0; }
 	virtual void Report_results_in_XML(std::string name_prefix, Utils::XmlWriter &xmlwriter);
 
 protected:

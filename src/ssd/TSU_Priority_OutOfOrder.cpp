@@ -555,3 +555,15 @@ bool TSU_Priority_OutOfOrder::service_erase_transaction(NVM::FlashMemory::Flash_
     return true;
 }
 } // namespace SSD_Components
+
+namespace SSD_Components {
+uint64_t TSU_Priority_OutOfOrder::Pending_transaction_count() const
+{
+    uint64_t n = opened_scheduling_reqs > 0 ? transaction_receive_slots.size() : 0;
+    for (unsigned ch = 0; ch < channel_count; ++ch) for (unsigned chip = 0; chip < chip_no_per_channel; ++chip) {
+        for (unsigned p = 0; p < IO_Flow_Priority_Class::NUMBER_OF_PRIORITY_LEVELS; ++p) n += UserReadTRQueue[ch][chip][p].size() + UserWriteTRQueue[ch][chip][p].size();
+        n += GCReadTRQueue[ch][chip].size() + GCWriteTRQueue[ch][chip].size() + GCEraseTRQueue[ch][chip].size() + MappingReadTRQueue[ch][chip].size() + MappingWriteTRQueue[ch][chip].size();
+    }
+    return n;
+}
+}

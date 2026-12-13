@@ -52,6 +52,7 @@ namespace SSD_Components
 
 		virtual bool GC_is_in_urgent_mode(const NVM::FlashMemory::Flash_Chip*) = 0;
 		virtual void Check_gc_required(const unsigned int BlockPoolSize, const NVM::FlashMemory::Physical_Page_Address& planeAddress) = 0;
+        bool Count_greedy_gc_candidates(const NVM::FlashMemory::Physical_Page_Address&, uint64_t& count);
 		GC_Block_Selection_Policy_Type Get_gc_policy();
 		unsigned int Get_GC_policy_specific_parameter();//Returns the parameter specific to the GC block selection policy: threshold for random_pp, set_size for RGA
 		// Startup preconditioning uses the initial, unworn geometry only.

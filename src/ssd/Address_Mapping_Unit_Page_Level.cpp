@@ -2161,6 +2161,19 @@ namespace SSD_Components
     {
         auto* plane = block_manager->Get_plane_bookkeeping_entry(address);
         if (plane->Free_block_pool.size() >= foreground_free_block_requirement(address,sid,mapping)) return true;
+        if (!mapping) {
+            uint64_t index = ((uint64_t(address.ChannelID) * chip_no_per_channel + address.ChipID) * die_no_per_chip + address.DieID) * plane_no_per_die + address.PlaneID;
+            auto key = std::make_pair(index, sid);
+            auto found = allocation_failures.find(key);
+            GC_No_Space_Diagnostic failure;
+            failure.First_failure_time = found == allocation_failures.end() ? Simulator->Time() : found->second.First_failure_time;
+            failure.Channel = address.ChannelID; failure.Chip = address.ChipID;
+            failure.Die = address.DieID; failure.Plane = address.PlaneID; failure.Stream = sid;
+            failure.Free_blocks = plane->Free_block_pool.size();
+            failure.Needed_blocks = plane->Data_wf[sid]->Current_page_write_index == pages_no_per_block;
+            failure.Reserved_gc_copy_blocks = foreground_free_block_requirement(address, sid, false) - failure.Needed_blocks - 1;
+            allocation_failures[key] = failure;
+        }
         ftl->GC_and_WL_Unit->Check_gc_required(plane->Get_free_block_pool_size(), address);
         if (block_manager->Uses_gc_space_eol()) schedule_mapping_retry();
         return false;

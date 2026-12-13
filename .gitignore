@@ -66,3 +66,6 @@ service-account*.json
 
 # Upstream RapidXML documentation is not part of the maintained source set
 /src/utils/rapidxml/manual.html
+
+# Local Debug build and validation output
+/reports/

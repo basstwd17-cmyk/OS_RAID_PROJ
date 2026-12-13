@@ -22,6 +22,7 @@ class FTL;
 class TSU_Priority_OutOfOrder : public TSU_Base
 {
 public:
+    uint64_t Pending_transaction_count() const override;
     TSU_Priority_OutOfOrder(const sim_object_id_type &id,
                             FTL *ftl,
                             NVM_PHY_ONFI_NVDDR2 *NVMController,

@@ -146,6 +146,15 @@ void IO_Flow_Trace_Based::Start_simulation()
 			break;
 		}
 		total_requests_in_file++;
+        if (Initialization_scan_record) {
+            LHA_type address = std::strtoull(current_trace_line[ASCIITraceAddressColumn].c_str(), &pEnd, 0);
+            if (address > end_lsa_on_device - start_lsa_on_device)
+                throw std::out_of_range("Trace initialization outside host stream; no address folding");
+            address += start_lsa_on_device;
+            unsigned int sectors = std::strtoul(current_trace_line[ASCIITraceSizeColumn].c_str(), &pEnd, 0);
+            Initialization_scan_record(total_requests_in_file, address, sectors,
+                current_trace_line[ASCIITraceTypeColumn].compare(ASCIITraceWriteCode) == 0);
+        }
 		sim_time_type prev_time = last_request_arrival_time;
 		last_request_arrival_time = std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10);
 		if (last_request_arrival_time < prev_time)
@@ -174,12 +183,23 @@ void IO_Flow_Trace_Based::Start_simulation()
 		total_requests_to_be_generated = total_requests_in_file * total_replay_no;
 	}
 
+    if (Initialization_scan_finished) {
+        const uint64_t executed_first_pass = repeat_until_eol || total_replay_no != 1
+            ? total_requests_in_file : total_requests_to_be_generated;
+        Initialization_scan_finished(total_requests_in_file, executed_first_pass);
+    }
 	trace_file.open(trace_file_path);
 	current_trace_line.clear();
 	std::getline(trace_file, trace_line);
 	Utils::Helper_Functions::Remove_cr(trace_line);
 	Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
 	Simulator->Register_sim_event(std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this, nullptr, 0, false);
+}
+
+void IO_Flow_Trace_Based::Rebase_trace_start(sim_time_type offset)
+{
+    time_offset = offset;
+    next_logging_milestone += offset;
 }
 
 void IO_Flow_Trace_Based::Validate_simulation_config()

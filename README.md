@@ -1,6 +1,6 @@
 # MQSim: A Simulator for Modern NVMe and SATA SSDs
 
-**TEC / PWL lazy zone migration experiment:** see [the implementation and run guide](docs/tec-lazy-zone-migration.md) for the professor's RAID0 policy, the `ON_DEMAND` mode, ready-to-edit trace settings, and reproducible validation. This branch builds on `experiment/tec-swans-src-only`; the separate GREEDY/wrap error patch is not included.
+**Integrated TEC/Lazy branch:** preserves TEC/PWL, ON_DEMAND migration and Reserve, with validated CMT/GMT consistency, GREEDY circular scanning, real NAND trace prefill and GC_NO_SPACE termination. See [integration and validation](docs/tec-lazy-integration.md) and [Windows Debug builds](BUILDING.md).
 
 **Independent experiment options:** choose write-standard-deviation or TEC/PWL state evaluation, extra zone on/off, and eager/lazy migration. Both evaluators retain NORMAL / REDIRECT / MIGRATION. See the [configuration guide](docs/swans-policy-options.md) and [eight XML presets](examples/policy-options).
 

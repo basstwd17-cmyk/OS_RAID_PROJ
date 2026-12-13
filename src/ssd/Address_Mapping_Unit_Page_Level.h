@@ -200,6 +200,20 @@ namespace SSD_Components
 		NVM::FlashMemory::Physical_Page_Address Convert_ppa_to_address(const PPA_type ppa);
 		void Convert_ppa_to_address(const PPA_type ppn, NVM::FlashMemory::Physical_Page_Address& address);
 		PPA_type Convert_address_to_ppa(const NVM::FlashMemory::Physical_Page_Address& pageAddress);
+        uint64_t Pending_initialization_work() const override {
+            uint64_t n = Mapping_allocations_waiting.size() + retry_scheduled;
+            for (unsigned s = 0; s < no_of_input_streams; ++s) {
+                auto d = domains[s];
+                n += d->Waiting_unmapped_read_transactions.size() + d->Waiting_unmapped_program_transactions.size()
+                    + d->ArrivingMappingEntries.size() + d->DepartingMappingEntries.size()
+                    + d->Active_mapping_writebacks.size() + d->Pending_mapping_writebacks.size()
+                    + d->Locked_LPAs.size() + d->Locked_MVPNs.size()
+                    + d->Read_transactions_behind_LPA_barrier.size() + d->Write_transactions_behind_LPA_barrier.size()
+                    + d->MVPN_read_transactions_waiting_behind_barrier.size() + d->MVPN_write_transaction_waiting_behind_barrier.size();
+            }
+            return n;
+        }
+        bool Collect_gc_no_space(std::vector<GC_No_Space_Diagnostic>&) const override;
 		Barrier_Statistics Get_barrier_statistics() const override;
 		Free_Block_Pool_Statistics Get_free_block_pool_statistics() const override;
 
@@ -213,6 +227,7 @@ namespace SSD_Components
 	void Remove_barrier_for_accessing_mvpn(stream_id_type stream_id, MVPN_type mpvn);
 	void Start_servicing_writes_for_overfull_plane(const NVM::FlashMemory::Physical_Page_Address plane_address);
 	private:
+        std::map<std::pair<uint64_t, stream_id_type>, GC_No_Space_Diagnostic> allocation_failures;
 		unsigned int cmt_capacity;
 		AddressMappingDomain** domains;
         Cached_Mapping_Table* shared_cmt = nullptr;

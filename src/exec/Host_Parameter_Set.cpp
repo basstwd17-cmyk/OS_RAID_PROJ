@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <stdexcept>
 #include "Host_Parameter_Set.h"
 
 
@@ -37,6 +38,8 @@ void Host_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	val = std::to_string(ResponseTime_Logging_Period_Length);
 	xmlwriter.Write_attribute_string(attr, val);
 
+	if (Trace_Read_Before_Write_Initialization)
+		xmlwriter.Write_attribute_string("Trace_Read_Before_Write_Initialization", "true");
 	xmlwriter.Write_close_tag();
 }
 
@@ -44,7 +47,12 @@ void Host_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 {
 	try {
 		for (auto param = node->first_node(); param; param = param->next_sibling()) {
-			if (strcmp(param->name(), "PCIe_Lane_Bandwidth") == 0) {
+			if (strcmp(param->name(), "Trace_Read_Before_Write_Initialization") == 0) {
+				std::string val = param->value();
+				std::transform(val.begin(), val.end(), val.begin(), ::toupper);
+				if (val != "TRUE" && val != "FALSE") throw std::invalid_argument("Expected true/false for Trace_Read_Before_Write_Initialization");
+				Trace_Read_Before_Write_Initialization = val == "TRUE";
+			} else if (strcmp(param->name(), "PCIe_Lane_Bandwidth") == 0) {
 				std::string val = param->value();
 				PCIe_Lane_Bandwidth = std::stod(val);
 			} else if (strcmp(param->name(), "PCIe_Lane_Count") == 0) {

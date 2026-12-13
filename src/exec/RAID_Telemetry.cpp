@@ -57,6 +57,17 @@ RAID_Device::Snapshot RAID_Device::Capture_snapshot(sim_time_type time, bool det
             ftl->BlockManager->Get_total_block_count(), ftl->BlockManager->Get_initial_op_block_budget(),
             ftl->BlockManager->Get_end_of_life_threshold());
         o.Host_bytes = raid_controller->Get_ssd_attributed_host_write_sectors(i) * SECTOR_SIZE_IN_BYTE;
+        if (trace_prefill_enabled) {
+            for (unsigned ch = 0; ch < ssd->Channel_count; ++ch)
+                for (unsigned chip = 0; chip < ssd->Chip_no_per_channel; ++chip)
+                    for (unsigned die = 0; die < cfg.Die_No_Per_Chip; ++die)
+                        for (unsigned plane = 0; plane < cfg.Plane_No_Per_Die; ++plane) {
+                            auto p = ftl->BlockManager->Get_plane_bookkeeping_entry(NVM::FlashMemory::Physical_Page_Address(ch, chip, die, plane, 0, 0));
+                            o.Valid_pages += p->Valid_pages_count;
+                            o.Free_pages += p->Free_pages_count;
+                            o.Free_blocks += p->Free_block_pool.size();
+                        }
+        }
         std::vector<double> programs, erases;
         for (unsigned int ch = 0; ch < ssd->Channel_count; ++ch) {
             auto channel = static_cast<SSD_Components::ONFI_Channel_Base*>(ssd->Channels[ch]);
@@ -156,11 +167,15 @@ void RAID_Device::Emit_snapshot(const std::string& event, uint64_t migration, co
     ++telemetry_samples;
     for (unsigned int i = 0; i < s.SSDs.size(); ++i) {
         const auto& o = s.SSDs[i];
-        telemetry << telemetry_samples << ',' << event << ',' << s.Time << ',' << migration << ',' << s.Host.State << ',' << s.Host.Mu
+        const sim_time_type elapsed = s.Time - (trace_prefill_enabled ? trace_prefill_baseline.Time : 0);
+        const uint64_t programs = o.Programs - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Programs : 0);
+        const uint64_t erases = o.Erases - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Erases : 0);
+        const uint64_t bytes = o.Programmed_bytes - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Programmed_bytes : 0);
+        telemetry << telemetry_samples << ',' << event << ',' << elapsed << ',' << migration << ',' << s.Host.State << ',' << s.Host.Mu
             << ',' << s.Host.Completed_requests << ',' << s.Host.Completed_write_requests << ',' << s.Host.Completed_write_bytes
             << ',' << s.Host.Queue_depth << ',' << s.Host.Queue_bytes << ',' << s.Host.Copy_buffer_bytes << ',' << s.Host.Blocked_requests
-            << ',' << s.Host.Migrations << ',' << s.Host.Redirects << ',' << i << ',' << o.Host_bytes << ',' << o.Programs << ',' << o.Erases
-            << ',' << o.Bad_blocks << ',' << o.Programmed_bytes
+            << ',' << s.Host.Migrations << ',' << s.Host.Redirects << ',' << i << ',' << o.Host_bytes << ',' << programs << ',' << erases
+            << ',' << o.Bad_blocks << ',' << bytes
             << ',' << o.Wear.Valid << ',' << o.Wear.Tail_erase_count << ',' << o.Wear.Erase_limit
             << ',' << o.Wear.Wear_percent << ',' << o.Wear.User_blocks << ',' << o.Remaining_op_ratio
             << ',' << (ssd_configs[0].SWANS_Wear_Metric == "TEC" ? "percent_points" : "write_units") << '\n';
@@ -171,7 +186,7 @@ void RAID_Device::Emit_snapshot(const std::string& event, uint64_t migration, co
 void RAID_Device::Write_snapshot_XML(const std::string& tag, const Snapshot& s, Utils::XmlWriter& w) const
 {
     w.Write_open_tag(tag);
-    w.Write_attribute_string("Time_ns", std::to_string(s.Time));
+    w.Write_attribute_string("Time_ns", std::to_string(s.Time - (trace_prefill_enabled ? trace_prefill_baseline.Time : 0)));
     w.Write_attribute_string("End_of_Life_Mode", ssd_configs[0].End_of_Life_Mode);
     w.Write_attribute_string("End_of_Life_Threshold_Unit", ssd_configs[0].End_of_Life_Mode == "GC_NO_SPACE" ? "not_applicable" : ssd_configs[0].End_of_Life_Mode == "TEC" ? "percent" : "remaining_op_ratio");
     w.Write_attribute_string("End_of_Life_Active_Threshold", ssd_configs[0].End_of_Life_Mode == "GC_NO_SPACE" ? "not_applicable" : std::to_string(ssd_configs[0].End_of_Life_Mode == "TEC"
@@ -188,7 +203,12 @@ void RAID_Device::Write_snapshot_XML(const std::string& tag, const Snapshot& s, 
     w.Write_attribute_string("Copy_Buffer_Logical_Bytes", std::to_string(s.Host.Copy_buffer_bytes));
     w.Write_attribute_string("Blocked_Requests", std::to_string(s.Host.Blocked_requests));
     std::vector<double> programs, erases, bad;
-    for (const auto& o : s.SSDs) { programs.push_back(o.Programs); erases.push_back(o.Erases); bad.push_back(o.Bad_blocks); }
+    for (unsigned i = 0; i < s.SSDs.size(); ++i) {
+        const auto& o = s.SSDs[i];
+        programs.push_back(o.Programs - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Programs : 0));
+        erases.push_back(o.Erases - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Erases : 0));
+        bad.push_back(o.Bad_blocks);
+    }
     w.Write_attribute_string("Across_SSD_Program_Count_Population_SD", std::to_string(population_sd(programs)));
     w.Write_attribute_string("Across_SSD_Erase_Count_Population_SD", std::to_string(population_sd(erases)));
     w.Write_attribute_string("Across_SSD_Bad_Block_Count_Population_SD", std::to_string(population_sd(bad)));
@@ -196,9 +216,9 @@ void RAID_Device::Write_snapshot_XML(const std::string& tag, const Snapshot& s, 
         const auto& o = s.SSDs[i];
         w.Write_open_tag(tag + ".SSD");
         w.Write_attribute_string("SSD_ID", std::to_string(i));
-        w.Write_attribute_string("Completed_NAND_Page_Programs", std::to_string(o.Programs));
-        w.Write_attribute_string("Completed_NAND_Block_Erases", std::to_string(o.Erases));
-        w.Write_attribute_string("Completed_NAND_Programmed_Bytes", std::to_string(o.Programmed_bytes));
+        w.Write_attribute_string("Completed_NAND_Page_Programs", std::to_string(o.Programs - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Programs : 0)));
+        w.Write_attribute_string("Completed_NAND_Block_Erases", std::to_string(o.Erases - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Erases : 0)));
+        w.Write_attribute_string("Completed_NAND_Programmed_Bytes", std::to_string(o.Programmed_bytes - (trace_prefill_enabled ? trace_prefill_baseline.SSDs[i].Programmed_bytes : 0)));
         w.Write_attribute_string("Logical_Host_Bytes_Attributed", std::to_string(o.Host_bytes));
         w.Write_attribute_string("Bad_Block_Count", std::to_string(o.Bad_blocks));
         w.Write_attribute_string("TEC_Valid", o.Wear.Valid ? "true" : "false");
