@@ -23,6 +23,7 @@ struct RAID_Sub_Request
 	unsigned int LBA_count;
 	uint64_t Zone_id;
 	unsigned int Stripe_offset;
+	page_status_type Page_sector_mask;
 };
 
 class RAID_Controller : public SSD_Components::Data_Cache_Manager_Base
@@ -45,17 +46,30 @@ public:
 		unsigned int swans_max_concurrent_migrations,
 		unsigned int swans_migration_buffer_limit,
 		uint64_t swans_balance_unit_bytes,
-		LHA_type total_logical_lha_count);
+		LHA_type total_logical_lha_count, bool reserve_zone = false, LHA_type backend_lha_count = 0);
 
 	void Set_backend_ssds(const std::vector<SSD_Device*>& ssds);
+    void Register_trace_initial_sector(stream_id_type stream, LHA_type host_lba);
+	void Register_preconditioned_data(unsigned int sectors_per_page);
+	void Configure_wear_policy(const std::string& metric, const std::string& trigger,
+		const std::string& selection, double precautionary, double critical, double pwl_alpha = 0.5);
+	void Advance_zone_popularity(sim_time_type now) { zone_directory.Advance_popularity(now); }
+	void Configure_zone_popularity(const std::string& mode, sim_time_type period);
+	void Configure_migration_limits(const RAID_Policy::MigrationLimits& limits);
+	// Replace only the provider to add a new lifetime estimator; trigger stays unchanged.
+	void Set_wear_metric_provider(const std::string& name,
+		std::function<RAID_Policy::WearSnapshot()> provider);
 	void Set_submit_callback(std::function<void(unsigned int, SSD_Components::User_Request*)> callback);
 	void Set_complete_callback(std::function<void(SSD_Components::User_Request*)> callback);
 
 	void Submit(SSD_Components::User_Request* request);
 	void Notify_sub_request_completed(SSD_Components::User_Request* sub_request);
 	void Notify_sub_transaction_completed(unsigned int disk_id, SSD_Components::NVM_Transaction* transaction);
+	void Observe_trace_prefill(stream_id_type stream, LHA_type global_lba);
+	void Rebase_trace_measurement(sim_time_type offset);
 	void Map(LHA_type lba, unsigned int& disk_id, LHA_type& physical_lba) const;
-	std::vector<RAID_Sub_Request> Split(LHA_type lba, unsigned int lba_count, SSD_Components::UserRequestType type, stream_id_type stream_id);
+	std::vector<RAID_Sub_Request> Split(LHA_type lba, unsigned int lba_count, SSD_Components::UserRequestType type,
+		stream_id_type stream_id, const io_request_id_type& request_id = {});
 	void Do_warmup(std::vector<Utils::Workload_Statistics*> workload_stats) override;
 	void Execute_simulator_event(MQSimEngine::Sim_Event* event) override;
 	void Report_results_in_XML(std::string name_prefix, Utils::XmlWriter& xmlwriter) const;
@@ -71,8 +85,43 @@ public:
 		double Mu;
 		std::string State;
 	};
-	Observation Get_observation() const;
+    bool Can_confirm_gc_no_space() const;
+    bool Has_pending_host_write() const;
+    std::function<bool()> No_space_check;
+	Observation Get_observation();
 	std::function<void(const std::string&, uint64_t)> Observation_event;
+	std::function<bool()> Host_has_pending_io;
+    std::function<void(uint64_t, const std::string&, uint64_t, uint64_t, uint64_t)> Progress_event;
+
+	struct Swans_Migration_Record
+	{
+		double Source_wear = 0, Destination_wear = 0, Wear_average = 0, Wear_threshold = 0;
+		uint64_t Sequence = 0;
+        uint64_t Completed_copy_read_sectors=0, Completed_copy_write_sectors=0, Discarded_range_sectors=0;
+		sim_time_type Start_time = 0;
+		sim_time_type End_time = 0;
+		std::string Status = "ACTIVE";
+		std::string Force_reason = "NONE";
+		sim_time_type Force_time = 0;
+		uint64_t Hot_zone = 0;
+		uint64_t Cold_zone = 0;
+		uint64_t Reserve_zone = RAID_Policy::INVALID_ZONE_ID;
+		uint64_t Cold_copy_sectors = 0;
+		unsigned int Hot_ssd = 0;
+		unsigned int Cold_ssd = 0;
+		unsigned int First_source_disk = 0;
+		unsigned int First_destination_disk = 0;
+		stream_id_type First_stream_id = 0;
+		uint64_t Stream_count = 0;
+		LHA_type First_source_lba = 0;
+		LHA_type First_destination_lba = 0;
+		uint64_t Copy_blocks = 0;
+		uint64_t Copy_sectors = 0;
+	};
+	const Swans_Migration_Record& Get_migration_record(uint64_t sequence) const {
+		return swans_migration_history.at(sequence);
+	}
+	bool Lazy_migration_enabled() const { return migration_executor.On_demand(); }
 
 private:
 	struct Inflight_Entry
@@ -173,25 +222,7 @@ private:
 		double Last_mu = 0.0;
 	};
 
-	struct Swans_Migration_Record
-	{
-		uint64_t Sequence = 0;
-		sim_time_type Start_time = 0;
-		sim_time_type End_time = 0;
-		std::string Status = "ACTIVE";
-		uint64_t Hot_zone = 0;
-		uint64_t Cold_zone = 0;
-		unsigned int Hot_ssd = 0;
-		unsigned int Cold_ssd = 0;
-		unsigned int First_source_disk = 0;
-		unsigned int First_destination_disk = 0;
-		stream_id_type First_stream_id = 0;
-		uint64_t Stream_count = 0;
-		LHA_type First_source_lba = 0;
-		LHA_type First_destination_lba = 0;
-		uint64_t Copy_blocks = 0;
-		uint64_t Copy_sectors = 0;
-	};
+
 
 	unsigned int ssd_count;
 	unsigned int stripe_unit_lba;
@@ -211,17 +242,23 @@ private:
 	sim_time_type swans_epoch_migration;
 	sim_time_type swans_poll_interval;
 	sim_time_type next_policy_evaluation_time;
+    uint64_t last_migration_evaluation_host_bytes = 0;
 	MQSimEngine::Sim_Event* swans_scheduled_event;
 	sim_time_type swans_scheduled_event_time;
 	RAID_Policy::PolicyState swans_policy_state;
 	RAID_Policy::PolicyDecision swans_last_decision;
+	bool lazy_handoff_pending = false;
 	RAID_Policy::ZoneDirectory zone_directory;
 	RAID_Policy::WearLevelingPolicy wear_leveling_policy;
+	std::string wear_metric_name = "BAD_BLOCK_COUNT";
+	std::function<RAID_Policy::WearSnapshot()> wear_metric_provider;
 	RAID_Policy::MigrationExecutor migration_executor;
 	Swans_Stats swans_stats;
 	std::vector<Swans_Migration_Record> swans_migration_history;
 	std::deque<SSD_Components::User_Request*> blocked_user_requests;
 	uint64_t peak_blocked_requests = 0;
+	uint64_t preconditioned_valid_sectors = 0;
+	uint64_t ignored_unmapped_read_sectors = 0;
 
 	SSD_Components::User_Request* Create_sub_request(const SSD_Components::User_Request* original, const RAID_Sub_Request& part) const;
 	io_request_id_type Submit_background_copy(const RAID_Policy::StripeCopyPlan& copy, bool is_write, uint64_t task_index);
@@ -230,12 +267,15 @@ private:
 	void Complete_buffered_user_request(SSD_Components::User_Request* request);
 	void Try_replay_blocked_requests();
 	unsigned int Swans_mapping_chunk_length(const RAID_Policy::ZoneResolveResult& resolved, unsigned int remaining) const;
-	std::vector<uint64_t> Collect_zone_ids(LHA_type lba, unsigned int lba_count) const;
+	std::vector<uint64_t> Collect_zone_ids(LHA_type lba, unsigned int lba_count,
+		bool read = false) const;
 	bool Maybe_apply_redirect(uint64_t zone_id);
 	std::vector<RAID_Policy::MigrationTask> Build_migration_tasks(const std::vector<RAID_Policy::MigrationOp>& ops) const;
 	bool Has_inflight_user_io_on_migrating_zone() const;
 	void Handle_end_of_life();
-	void Schedule_swans_event(sim_time_type fire_time);
+	void Schedule_swans_event(sim_time_type fire_time, bool progress = true);
+	void Evaluate_swans_policy(sim_time_type now);
+	bool Start_swans_migrations(const std::vector<RAID_Policy::MigrationOp>& ops, sim_time_type now);
 	void Handle_swans_event();
 	void process_new_user_request(SSD_Components::User_Request* user_request) override;
 };

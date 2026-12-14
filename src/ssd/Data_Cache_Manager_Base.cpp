@@ -1,5 +1,7 @@
 #include "Data_Cache_Manager_Base.h"
 #include "FTL.h"
+#include "NVM_Transaction_Flash_RD.h"
+#include "NVM_Transaction_Flash_WR.h"
 
 namespace SSD_Components
 {
@@ -30,7 +32,31 @@ namespace SSD_Components
 		});
 	}
 
+    bool Data_Cache_Manager_Base::complete_trace_prefill(NVM_Transaction_Flash* transaction)
+    {
+        if (transaction->Source != Transaction_Source_Type::USERIO) return false;
+        if (transaction->Type == Transaction_Type::READ) {
+            auto write = static_cast<NVM_Transaction_Flash_RD*>(transaction)->RelatedWrite;
+            if (write && write->UserIORequest && write->UserIORequest->Is_trace_prefill) {
+                write->RelatedRead = nullptr;
+                return true;
+            }
+        }
+        auto request = transaction->UserIORequest;
+        if (!request || !request->Is_trace_prefill) return false;
+        request->Transaction_list.remove(transaction);
+        if (is_user_request_finished(request)) broadcast_user_request_serviced_signal(request);
+        return true;
+    }
+
 	void Data_Cache_Manager_Base::Start_simulation() {}
+
+	void Data_Cache_Manager_Base::Complete_read_without_flash(NVM_Transaction_Flash* transaction)
+	{
+		User_Request* request = transaction->UserIORequest;
+		request->Transaction_list.remove(transaction);
+		if (is_user_request_finished(request)) broadcast_user_request_serviced_signal(request);
+	}
 	
 	void Data_Cache_Manager_Base::Validate_simulation_config() {}
 

@@ -1,4 +1,9 @@
 #include "RAID_Device.h"
+#include "../host/IO_Flow_Trace_Based.h"
+#include "../ssd/Address_Mapping_Unit_Page_Level.h"
+#include <map>
+#include <tuple>
+#include "SWANS_Parameter_Set.h"
 #include <cmath>
 #include <limits>
 #include <map>
@@ -73,6 +78,31 @@ namespace {
 RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_Parameter_Set*>* io_flows)
 	: MQSimEngine::Sim_Object("RAIDDevice")
 {
+	Resolve_swans_state_evaluation(*parameters);
+	const bool on_demand = parameters->SWANS_Migration_Mode == "ON_DEMAND";
+	if (parameters->SWANS_Migration_Mode != "EAGER" && !on_demand)
+		throw std::invalid_argument("Invalid SWANS_Migration_Mode");
+	if (on_demand) {
+		const uint64_t page = parameters->Flash_Parameters.Page_Capacity / SECTOR_SIZE_IN_BYTE;
+		const uint64_t zone = parameters->SWANS_Zone_Size_LBA ? parameters->SWANS_Zone_Size_LBA
+			: static_cast<uint64_t>(parameters->Stripe_Unit_LBA) * parameters->Zone_Stripe_Multiplier;
+		if (!parameters->SWANS_Enabled || parameters->Enabled_Preconditioning || parameters->SSD_Count < 2 || io_flows->size() != 1
+			|| parameters->Address_Mapping != SSD_Components::Flash_Address_Mapping_Type::PAGE_LEVEL
+			|| io_flows->front()->Device_Level_Data_Caching_Mode != SSD_Components::Caching_Mode::TURNED_OFF
+			|| !page || !zone || zone != parameters->Stripe_Unit_LBA || zone % page
+			|| parameters->SWANS_Max_Concurrent_Migrations != 1 || !parameters->SWANS_Epoch_Migration)
+			throw std::invalid_argument("ON_DEMAND requires preconditioning off, RAID0 >=2 SSDs, one flow, PAGE_LEVEL, cache off, stripe=zone aligned to pages, concurrency=1 and positive period");
+	}
+	if (parameters->SWANS_Reserve_Zone_Enabled) {
+		if (!parameters->SWANS_Enabled) throw std::invalid_argument("Reserve zones require SWANS_Enabled=true");
+		if (io_flows->size() != 1) throw std::invalid_argument("Reserve exchange currently requires one I/O flow (one backend address domain)");
+		if (parameters->Memory_Type != NVM::NVM_Type::FLASH)
+			throw std::invalid_argument("Reserve exchange requires a flash backend");
+		if (parameters->Address_Mapping != SSD_Components::Flash_Address_Mapping_Type::PAGE_LEVEL)
+			throw std::invalid_argument("Reserve exchange requires PAGE_LEVEL address mapping with discard support");
+		if (io_flows->front()->Device_Level_Data_Caching_Mode != SSD_Components::Caching_Mode::TURNED_OFF)
+			throw std::invalid_argument("Reserve exchange currently requires Device_Level_Data_Caching_Mode=TURNED_OFF");
+	}
 	Simulator->AddObject(this);
 	telemetry_enabled = parameters->RAID_Telemetry_Enabled;
 	telemetry_period = parameters->RAID_Telemetry_Period;
@@ -86,12 +116,22 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 		ssds.back()->Host_interface->Set_internal_submission(true);
 	}
 	LHA_type per_ssd_lha_count = Utils::Logical_Address_Partitioning_Unit::Get_total_device_lha_count();
-	LHA_type raid_visible_lha_count = per_ssd_lha_count;
-	if (ssd_count > 1 && per_ssd_lha_count > 0) {
-		if (per_ssd_lha_count > std::numeric_limits<LHA_type>::max() / ssd_count) {
+	LHA_type per_ssd_visible = per_ssd_lha_count;
+	if (parameters->SWANS_Reserve_Zone_Enabled) {
+		const uint64_t zone = parameters->SWANS_Zone_Size_LBA ? parameters->SWANS_Zone_Size_LBA
+			: static_cast<uint64_t>(parameters->Stripe_Unit_LBA) * std::max(1U, parameters->Zone_Stripe_Multiplier);
+		const uint64_t page = parameters->Flash_Parameters.Page_Capacity / SECTOR_SIZE_IN_BYTE;
+		if (!zone || !page || zone % page || !parameters->Stripe_Unit_LBA || zone % parameters->Stripe_Unit_LBA
+			|| per_ssd_lha_count / zone < 2)
+			throw std::invalid_argument("Reserve requires at least two full zones per SSD, aligned to pages and stripes");
+		per_ssd_visible = (per_ssd_lha_count / zone - 1) * zone;
+	}
+	LHA_type raid_visible_lha_count = per_ssd_visible;
+	if (ssd_count > 1 && per_ssd_visible > 0) {
+		if (per_ssd_visible > std::numeric_limits<LHA_type>::max() / ssd_count) {
 			raid_visible_lha_count = std::numeric_limits<LHA_type>::max();
 		} else {
-			raid_visible_lha_count = per_ssd_lha_count * ssd_count;
+			raid_visible_lha_count = per_ssd_visible * ssd_count;
 		}
 	}
 	uint64_t page_lba_count = parameters->Flash_Parameters.Page_Capacity / SECTOR_SIZE_IN_BYTE;
@@ -103,6 +143,10 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 		zone_block_lba_64 = parameters->Stripe_Unit_LBA == 0 ? 1 : parameters->Stripe_Unit_LBA;
 	}
 	unsigned int zone_block_lba = static_cast<unsigned int>(zone_block_lba_64);
+	// MQSim initializes unmapped pages on read. Reading whole erase blocks
+	// would therefore create new data in unused pages during migration.
+	// Reserve exchange tracks/copies touched pages, never untouched pages.
+	zone_block_lba = static_cast<unsigned int>(page_lba_count); // Common page unit for every policy combination.
 
 	raid_controller = new RAID_Controller(ID() + ".RAIDController", nullptr, (unsigned int)io_flows->size(), ssd_count,
 		parameters->Stripe_Unit_LBA,
@@ -118,8 +162,19 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 		parameters->SWANS_Max_Concurrent_Migrations,
 		parameters->SWANS_Migration_Working_Queue_Limit,
 		parameters->SWANS_Balance_Unit_Bytes,
-		raid_visible_lha_count);
+		raid_visible_lha_count, parameters->SWANS_Reserve_Zone_Enabled, per_ssd_lha_count);
 	Simulator->AddObject(raid_controller); // 시뮬레이터에 등록
+	raid_controller->Configure_zone_popularity(parameters->SWANS_Zone_Popularity_Mode,
+		parameters->SWANS_Zone_Popularity_Period);
+	RAID_Policy::MigrationLimits limits;
+	limits.On_demand = on_demand;
+	limits.Ignore_unmapped_reads = parameters->Unmapped_Read_Policy == "IGNORE";
+	limits.Period = parameters->SWANS_Epoch_Migration;
+	limits.Slice_time = parameters->SWANS_Migration_Slice_Time;
+	limits.Slice_sectors = parameters->SWANS_Migration_Slice_Sectors;
+	limits.Pause_duration = parameters->SWANS_Migration_Pause_Duration;
+	limits.Pause_on_read = parameters->SWANS_Migration_Pause_On_Read;
+	raid_controller->Configure_migration_limits(limits);
 
 	switch (parameters->HostInterface_Type) {
 		case HostInterface_Types::NVME:
@@ -142,17 +197,30 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 	}
 	raid_controller->Set_host_interface(Host_interface);
 	raid_controller->Set_backend_ssds(ssds);
+	raid_controller->Configure_wear_policy(parameters->SWANS_Wear_Metric, parameters->SWANS_Migration_Trigger,
+		parameters->SWANS_Zone_Selection, parameters->SWANS_TEC_TH_Precautionary_PctPoint,
+		parameters->SWANS_TEC_TH_Critical_PctPoint, parameters->SWANS_PWL_Alpha);
+	logical_blocks_per_ssd = static_cast<double>(per_ssd_lha_count) / (page_lba_count * parameters->Flash_Parameters.Page_No_Per_Block);
+    Simulator->Set_progress_failure_checker([this]() { return Try_stop_for_gc_no_space(); });
+    raid_controller->No_space_check = [this]() { return Try_stop_for_gc_no_space(); };
 	for (unsigned int ssd_idx = 0; ssd_idx < ssds.size(); ssd_idx++) {
 		SSD_Device* ssd = ssds[ssd_idx];
 		ssd->Cache_manager->Connect_to_user_request_serviced_signal([this](SSD_Components::User_Request* sub_request) {
-			this->raid_controller->Notify_sub_request_completed(sub_request);
+			if (sub_request->Is_trace_prefill) this->Complete_trace_prefill(sub_request);
+			else this->raid_controller->Notify_sub_request_completed(sub_request);
 		});
 		ssd->Cache_manager->Connect_to_user_memory_transaction_serviced_signal([this, ssd_idx](SSD_Components::NVM_Transaction* transaction) {
 			this->raid_controller->Notify_sub_transaction_completed(ssd_idx, transaction);
 		});
 	} // 각 SSD의 캐시 매니저에 완료 알림 등록
 	raid_controller->Observation_event = [this](const std::string& event, uint64_t migration) {
-		if (telemetry_enabled) Emit_snapshot(event, migration, Capture_snapshot(Simulator->Time(), false));
+		if (migration_events.is_open()) {
+			const auto snapshot = Capture_snapshot(Simulator->Time(), true);
+			Emit_migration_event(event, migration, snapshot);
+			if (telemetry_enabled) Emit_snapshot(event, migration, snapshot);
+		} else if (telemetry_enabled) {
+			Emit_snapshot(event, migration, Capture_snapshot(Simulator->Time(), false));
+		}
 	};
 	SSD_Components::Device_Lifecycle_Monitor::Register_end_of_life_handler([this]() {
 		if (eol_captured) return;
@@ -181,14 +249,99 @@ void RAID_Device::Attach_to_host(Host_Components::PCIe_Switch* pcie_switch)
 
 void RAID_Device::Perform_preconditioning(std::vector<Utils::Workload_Statistics*> workload_stats)
 {
+	if (ssd_configs.front().SWANS_Reserve_Zone_Enabled) {
+		// The host statistics describe the array namespace. Each FTL needs the
+		// corresponding local namespace, not the entire array's LBA range.
+		const LHA_type backend = Utils::Logical_Address_Partitioning_Unit::Get_total_device_lha_count();
+		const LHA_type visible = Host_interface->Get_max_logical_sector_address() / ssd_count;
+		for (unsigned int disk = 0; disk < ssds.size(); ++disk) {
+			std::vector<Utils::Workload_Statistics> local;
+			for (auto original : workload_stats) {
+				if (original->Type != Utils::Workload_Type::SYNTHETIC)
+					throw std::invalid_argument("Reserve preconditioning requires a synthetic workload; trace preconditioning is unsupported by this FTL");
+				local.push_back(*original);
+				auto& stat = local.back();
+				auto prefix = [&](LHA_type end) {
+					const uint64_t row = static_cast<uint64_t>(stripe_unit_lba) * ssd_count;
+					const LHA_type remainder = end % row;
+					const LHA_type offset = static_cast<LHA_type>(disk) * stripe_unit_lba;
+					return end / row * stripe_unit_lba + (remainder > offset ? std::min<LHA_type>(stripe_unit_lba, remainder - offset) : 0);
+				};
+				stat.Min_LHA = prefix(original->Min_LHA);
+				const LHA_type local_end = std::min(visible, prefix(original->Max_LHA + 1));
+				if (local_end <= stat.Min_LHA) { local.pop_back(); continue; }
+				stat.Max_LHA = local_end - 1;
+				stat.Initial_occupancy_ratio *= static_cast<double>(visible) / backend;
+			}
+			std::vector<Utils::Workload_Statistics*> pointers;
+			for (auto& stat : local) pointers.push_back(&stat);
+			if (!pointers.empty()) ssds[disk]->Perform_preconditioning(pointers);
+		}
+		if (ssd_configs.front().Enabled_Preconditioning)
+			raid_controller->Register_preconditioned_data(ssd_configs.front().Flash_Parameters.Page_Capacity / SECTOR_SIZE_IN_BYTE);
+		return;
+	}
 	for (auto &ssd : ssds) {
 		ssd->Perform_preconditioning(workload_stats);  // 각 SSD에 대해 워밍업 수행
 	}
+	if (ssd_configs.front().SWANS_Enabled && ssd_configs.front().Enabled_Preconditioning
+		&& ssd_configs.front().Unmapped_Read_Policy == "IGNORE") {
+		raid_controller->Register_preconditioned_data(ssd_configs.front().Flash_Parameters.Page_Capacity / SECTOR_SIZE_IN_BYTE);
+	}
 } 
+
+void RAID_Device::Prepare_trace_data(const std::vector<Host_Components::IO_Flow_Base*>& flows)
+{
+    if(Simulator->Has_started())throw std::logic_error("Trace preparation must precede Simulator start");
+    const auto& config=ssd_configs.front();
+    if((config.Trace_Read_Initialization_Enabled || trace_prefill_enabled) && config.Enabled_Preconditioning)
+        throw std::invalid_argument("Trace read initialization and Preconditioning are separate modes");
+    const unsigned spp=config.Flash_Parameters.Page_Capacity/SECTOR_SIZE_IN_BYTE;
+    std::vector<Host_Components::TraceAnalysis> analysis(flows.size());
+    for(unsigned stream=0;stream<flows.size();++stream) {
+        auto* trace=dynamic_cast<Host_Components::IO_Flow_Trace_Based*>(flows[stream]);
+        if(!trace)continue;
+        analysis[stream]=trace->Analyze_input(spp,config.Trace_Read_Initialization_Enabled || trace_prefill_enabled);
+        trace_analyzed_requests+=analysis[stream].Requests;
+    }
+    // The measured NAND prefill path supersedes direct metadata placement only
+    // when explicitly enabled. Existing initialization behavior remains default.
+    if(trace_prefill_enabled || !config.Trace_Read_Initialization_Enabled)return;
+    for(auto* ssd:ssds)
+        static_cast<SSD_Components::Address_Mapping_Unit_Page_Level*>(static_cast<SSD_Components::FTL*>(ssd->Firmware)->Address_Mapping_Unit)->Store_mapping_table_on_flash_at_start();
+    std::map<std::tuple<unsigned,stream_id_type,LPA_type>,page_status_type> initial;
+    for(stream_id_type stream=0;stream<analysis.size();++stream) {
+        const auto first=Utils::Logical_Address_Partitioning_Unit::Start_lha_available_to_flow(stream);
+        const auto last=Utils::Logical_Address_Partitioning_Unit::End_lha_available_to_flow(stream);
+        for(const auto& entry:analysis[stream].Initial_pages)for(unsigned sector=0;sector<spp;++sector) {
+            if(!(entry.second&(uint64_t(1)<<sector)))continue;
+            const auto host=entry.first*spp+sector;
+            unsigned disk;LHA_type local;raid_controller->Map(host,disk,local);
+            if(local<first || local>last)throw std::out_of_range("Initial Trace sector outside backend stream");
+            const auto relative=local-first;
+            initial[std::make_tuple(disk,stream,relative/spp)]|=page_status_type(1)<<(relative%spp);
+            raid_controller->Register_trace_initial_sector(stream,host);
+            ++trace_initial_sectors;
+        }
+    }
+    for(const auto& entry:initial) {
+        auto* ftl=static_cast<SSD_Components::FTL*>(ssds[std::get<0>(entry.first)]->Firmware);
+        static_cast<SSD_Components::Address_Mapping_Unit_Page_Level*>(ftl->Address_Mapping_Unit)->Initialize_trace_page(std::get<1>(entry.first),std::get<2>(entry.first),entry.second);
+        ++trace_initial_pages;
+    }
+    std::cout<<"[TRACE_INITIALIZATION] RequestsScanned="<<trace_analyzed_requests
+        <<" Pages="<<trace_initial_pages<<" Sectors="<<trace_initial_sectors
+        <<" HostRequests=0 NANDPrograms=0 SimulatedTime=0"<<std::endl;
+}
 
 void RAID_Device::Initialize_io_streams(const std::vector<Host_Components::IO_Flow_Base*>& io_flows,
 	Host_Components::SATA_HBA* sata_hba)
 {
+    raid_controller->Host_has_pending_io = [io_flows]() {
+        for (auto* flow : io_flows) if (flow->Has_pending_io(Simulator->Time())) return true;
+        return false;
+    };
+    gc_no_space_flows = io_flows;
 	switch (Host_interface->GetType()) { // 호스트 인터페이스 타입에 따라 처리
 		case HostInterface_Types::NVME:
 			for (uint16_t flow_cntr = 0; flow_cntr < io_flows.size(); flow_cntr++) {
@@ -233,14 +386,15 @@ void RAID_Device::Initialize_io_streams(const std::vector<Host_Components::IO_Fl
 
 void RAID_Device::Start_simulation()
 {
-	if (telemetry_enabled && telemetry_period > 0) {
+	{
 		Simulator->Set_time_advance_observer([this](sim_time_type next_event) {
 			// A boundary is sampled after all events at that time, before advancing.
-			while (next_telemetry_time < next_event && !eol_captured) {
+			while (telemetry_enabled && telemetry_period > 0 && next_telemetry_time < next_event && !eol_captured) {
 				Emit_snapshot("periodic", 0, Capture_snapshot(next_telemetry_time, false));
 				if (next_telemetry_time > std::numeric_limits<sim_time_type>::max() - telemetry_period) break;
 				next_telemetry_time += telemetry_period;
 			}
+			raid_controller->Advance_zone_popularity(next_event);
 		});
 	}
 }
@@ -251,12 +405,14 @@ void RAID_Device::Validate_simulation_config()
 
 void RAID_Device::Execute_simulator_event(MQSimEngine::Sim_Event* event)
 {
+    if (event->Type == 100) Submit_trace_prefill();
 }
 
 void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWriter& xmlwriter) // Host_interface와 각 SSD들의 결과를 XML로 저장
 {
 	std::string tmp = name_prefix.empty() ? ID() : name_prefix + ".RAIDDevice";
 	xmlwriter.Write_open_tag(tmp);
+	if (trace_prefill_enabled) Report_trace_prefill(tmp, xmlwriter);
 	Snapshot final_snapshot = eol_captured ? eol_snapshot : Capture_snapshot(Simulator->Time(), true);
 	if (telemetry_enabled) Emit_snapshot("final", 0, final_snapshot);
 	telemetry.flush();
@@ -264,7 +420,9 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	xmlwriter.Write_attribute_string("Telemetry_Sample_Count", std::to_string(telemetry_samples));
 	xmlwriter.Write_attribute_string("Telemetry_Period_ns", std::to_string(telemetry_period));
 	xmlwriter.Write_attribute_string("Termination_Reason", eol_captured ? "EOL" : "EVENT_QUEUE_EMPTY");
-	xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics", "FIRST_RETIREMENT_THRESHOLD_EVENT_IMMEDIATE_STOP_NO_DRAIN");
+    xmlwriter.Write_attribute_string("EOL_Snapshot_Semantics",
+        SSD_Components::Device_Lifecycle_Monitor::Get_status().Reason == "GC_NO_SPACE"
+        ? "PROVEN_GC_NO_SPACE_NO_SUCCESSFUL_COMPLETION_SYNTHESIZED" : "FIRST_CONFIGURED_EOL_EVENT_IMMEDIATE_STOP_NO_DRAIN");
 	Write_snapshot_XML(tmp + ".FinalSnapshot", final_snapshot, xmlwriter);
 	if (eol_captured) Write_snapshot_XML(tmp + ".EOLSnapshot", eol_snapshot, xmlwriter);
 	if (Host_interface != nullptr && RAID_REPORT_INCLUDE_HOST_INTERFACE) {
@@ -275,9 +433,18 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	}
 	{
 		SSD_Components::Device_Lifecycle_Status eol_status = SSD_Components::Device_Lifecycle_Monitor::Get_status();
+        xmlwriter.Write_attribute_string("Trace_Analyzed_Requests",std::to_string(trace_analyzed_requests));
+        xmlwriter.Write_attribute_string("Trace_Initial_Pages",std::to_string(trace_initial_pages));
+        xmlwriter.Write_attribute_string("Trace_Initial_Sectors",std::to_string(trace_initial_sectors));
+        xmlwriter.Write_attribute_string("Trace_Initial_Bytes",std::to_string(trace_initial_sectors*SECTOR_SIZE_IN_BYTE));
+        xmlwriter.Write_attribute_string("Trace_Initialization_Host_Requests","0");
+        xmlwriter.Write_attribute_string("Trace_Initialization_NAND_Programs","0");
+        xmlwriter.Write_attribute_string("Trace_Initialization_Time_ns","0");
 		std::string eol_tag = tmp + ".EndOfLife";
 		xmlwriter.Write_open_tag(eol_tag);
 		xmlwriter.Write_attribute_string("EOL_Triggered", eol_status.Triggered ? "true" : "false");
+        xmlwriter.Write_attribute_string("EOL_Category", SSD_Components::Device_Lifecycle_Monitor::Reason_name(eol_status.Reason));
+        Report_gc_no_space_XML(xmlwriter);
 		xmlwriter.Write_attribute_string("First_EOL_SSD_ID", eol_status.Device_id);
 		xmlwriter.Write_attribute_string("EOL_Time", std::to_string(eol_status.Time));
 		xmlwriter.Write_attribute_string("EOL_Bad_Block_Count", std::to_string(eol_status.Bad_block_count));
@@ -285,6 +452,16 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 		xmlwriter.Write_attribute_string("EOL_Remaining_Usable_Blocks", std::to_string(eol_status.Remaining_usable_blocks));
 		xmlwriter.Write_attribute_string("EOL_Remaining_OP_Ratio", std::to_string(eol_status.Remaining_op_ratio));
 		xmlwriter.Write_attribute_string("EOL_Replay_Round", std::to_string(eol_status.Replay_round));
+        xmlwriter.Write_attribute_string("EOL_Reason", eol_status.Reason);
+        xmlwriter.Write_attribute_string("EOL_Plane_Channel_Chip_Die_Plane", eol_status.Plane);
+        xmlwriter.Write_attribute_string("EOL_Plane_Free_Blocks", std::to_string(eol_status.Plane_free_blocks));
+        xmlwriter.Write_attribute_string("EOL_Plane_Free_Pages", std::to_string(eol_status.Plane_free_pages));
+        xmlwriter.Write_attribute_string("EOL_Plane_Bad_Blocks", std::to_string(eol_status.Plane_bad_blocks));
+        xmlwriter.Write_attribute_string("EOL_Required_Free_Blocks_Including_GC_Reserve", std::to_string(eol_status.Required_free_blocks));
+        xmlwriter.Write_attribute_string("EOL_SSD_Free_Blocks", std::to_string(eol_status.Free_blocks));
+        xmlwriter.Write_attribute_string("EOL_SSD_Erase_Count", std::to_string(eol_status.Erase_count));
+        xmlwriter.Write_attribute_string("EOL_Plane_Erase_Count", std::to_string(eol_status.Plane_erase_count));
+        xmlwriter.Write_attribute_string("EOL_RAID_Host_Write_Bytes_Submitted", std::to_string(eol_status.Triggered && raid_controller ? raid_controller->Get_total_host_write_sectors() * uint64_t(SECTOR_SIZE_IN_BYTE) : 0));
 		xmlwriter.Write_close_tag();
 	}
 	{
@@ -368,6 +545,10 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 					}
 				}
 			}
+            if (trace_prefill_enabled) {
+                ssd_flash_page_programs -= trace_prefill_baseline.SSDs[ssd_idx].Programs;
+                ssd_flash_page_erases -= trace_prefill_baseline.SSDs[ssd_idx].Erases;
+            }
 			unsigned long long host_write_bytes_to_ssd = raid_controller == nullptr ? 0 :
 				(unsigned long long)raid_controller->Get_ssd_subrequest_write_sectors(ssd_idx) * (unsigned long long)SECTOR_SIZE_IN_BYTE;
 			unsigned long long attributed_host_write_bytes_to_ssd = raid_controller == nullptr ? 0 :
@@ -468,7 +649,9 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	}
 	if (RAID_REPORT_INCLUDE_BACKEND_SSD_DETAILS) {
 		for (unsigned int i = 0; i < ssds.size(); i++) {
+            if (trace_prefill_enabled) xmlwriter.Write_open_tag(tmp + ".Lifetime_Including_Initialization");
 			ssds[i]->Report_results_in_XML(tmp + ".SSD_" + std::to_string(i), xmlwriter);
+            if (trace_prefill_enabled) xmlwriter.Write_close_tag();
 		}
 	}
 	xmlwriter.Write_close_tag();

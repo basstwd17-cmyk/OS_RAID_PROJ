@@ -336,7 +336,9 @@ bool TSU_OutOfOrder::service_write_transaction(NVM::FlashMemory::Flash_Chip *chi
 	Flash_Transaction_Queue *sourceQueue1 = NULL, *sourceQueue2 = NULL;
 
 	//If flash transactions related to GC are prioritzed (non-preemptive execution mode of GC), then GC queues are checked first
-	if (ftl->GC_and_WL_Unit->GC_is_in_urgent_mode(chip))
+	if (!MappingWriteTRQueue[chip->ChannelID][chip->ChipID].empty()) {
+        sourceQueue1 = &MappingWriteTRQueue[chip->ChannelID][chip->ChipID];
+    } else if (ftl->GC_and_WL_Unit->GC_is_in_urgent_mode(chip))
 	{
 		if (GCWriteTRQueue[chip->ChannelID][chip->ChipID].size() > 0)
 		{
@@ -419,3 +421,15 @@ bool TSU_OutOfOrder::service_erase_transaction(NVM::FlashMemory::Flash_Chip *chi
 	return true;
 }
 } // namespace SSD_Components
+
+namespace SSD_Components {
+uint64_t TSU_OutOfOrder::Pending_transaction_count() const
+{
+    uint64_t n = opened_scheduling_reqs > 0 ? transaction_receive_slots.size() : 0;
+    for (unsigned ch = 0; ch < channel_count; ++ch) for (unsigned chip = 0; chip < chip_no_per_channel; ++chip) {
+        n += UserReadTRQueue[ch][chip].size() + UserWriteTRQueue[ch][chip].size();
+        n += GCReadTRQueue[ch][chip].size() + GCWriteTRQueue[ch][chip].size() + GCEraseTRQueue[ch][chip].size() + MappingReadTRQueue[ch][chip].size() + MappingWriteTRQueue[ch][chip].size();
+    }
+    return n;
+}
+}

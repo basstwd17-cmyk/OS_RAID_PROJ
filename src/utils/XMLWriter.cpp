@@ -1,5 +1,8 @@
 #include "XMLWriter.h"
 #include "../sim/Engine.h"
+#include <iomanip>
+#include <limits>
+#include <sstream>
 
 namespace Utils
 {
@@ -58,6 +61,13 @@ namespace Utils
 		}
 	}
 	
+	void XmlWriter::Write_attribute_double(const std::string& name, double value)
+	{
+		std::ostringstream text;
+		text << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+		Write_attribute_string(name, text.str());
+	}
+
 	void XmlWriter::Write_close_tag() {
 		if (outFile.is_open()) {
 			indent -= 1;

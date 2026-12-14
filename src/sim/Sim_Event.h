@@ -18,6 +18,7 @@ namespace MQSimEngine
 		int Type;
 		Sim_Event* Next_event;//Used to store event list in the MQSim's engine
 		bool Ignore;//If true, this event will not be executed
+        bool Counts_as_progress = true;
 	};
 }
 

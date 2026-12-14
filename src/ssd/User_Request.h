@@ -31,6 +31,9 @@ namespace SSD_Components
 		stream_id_type Stream_id;
 		bool ToBeIgnored;
 		bool Is_migration = false;
+		bool Is_trace_prefill = false;
+		// For a single page-aligned RAID I/O. SizeInSectors counts the set bits.
+		page_status_type Page_sector_mask = 0;
 		void* IO_command_info;//used to store host I/O command info
 		void* Data;
 	private:

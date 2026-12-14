@@ -28,6 +28,13 @@ typedef uint64_t data_cache_content_type;
 #define UNIQUE_KEY_TO_LPN(STREAM,LPN) ((~(((LPA_type)STREAM)<<56))&LPN)
 
 
+inline page_status_type sector_range_bitmap(unsigned int offset, unsigned int count)
+{
+	if (!count || offset >= 64) return 0;
+	const page_status_type low_bits = count >= 64 ? FULL_PROGRAMMED_PAGE : FULL_PROGRAMMED_PAGE >> (64 - count);
+	return low_bits << offset;
+}
+
 inline unsigned int count_sector_no_from_status_bitmap(const page_status_type page_status)
 {
 	unsigned int size = 0;
