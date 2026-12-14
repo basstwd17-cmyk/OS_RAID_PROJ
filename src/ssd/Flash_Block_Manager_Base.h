@@ -2,6 +2,8 @@
 #define BLOCK_POOL_MANAGER_BASE_H
 
 #include <list>
+#include "TEC_Wear.h"
+#include "Device_Lifecycle_Monitor.h"
 #include <cstdint>
 #include <queue>
 #include <set>
@@ -55,12 +57,18 @@ namespace SSD_Components
 		unsigned int Free_pages_count;
 		unsigned int Valid_pages_count;
 		unsigned int Invalid_pages_count;
+		unsigned int GC_threshold;
+		unsigned int GC_hard_threshold;
 		Block_Pool_Slot_Type* Blocks;
 		std::multimap<unsigned int, Block_Pool_Slot_Type*> Free_block_pool;
 		Block_Pool_Slot_Type** Data_wf, ** GC_wf; //The write frontier blocks for data and GC pages. MQSim adopts Double Write Frontier approach for user and GC writes which is shown very advantages in: B. Van Houdt, "On the necessity of hot and cold data identification to reduce the write amplification in flash - based SSDs", Perf. Eval., 2014
 		Block_Pool_Slot_Type** Translation_wf; //The write frontier blocks for translation GC pages
 		std::queue<flash_block_ID_type> Block_usage_history;//A fifo queue that keeps track of flash blocks based on their usage history
 		std::set<flash_block_ID_type> Ongoing_erase_operations;
+		// GREEDY history belongs to this plane and this SSD's block manager.
+		// The flag distinguishes the first scan from a real victim at Block 0.
+		flash_block_ID_type Last_greedy_victim_block = 0;
+		bool Has_last_greedy_victim = false;
 		Block_Pool_Slot_Type* Get_a_free_block(stream_id_type stream_id, bool for_mapping_data);
 		unsigned int Get_free_block_pool_size();
 		void Check_bookkeeping_correctness(const NVM::FlashMemory::Physical_Page_Address& plane_address);
@@ -84,6 +92,8 @@ namespace SSD_Components
 			unsigned int block_no_per_plane, unsigned int page_no_per_block, double overprovisioning_ratio,
 			bool bad_block_retirement_enabled, double end_of_life_threshold);
 		virtual ~Flash_Block_Manager_Base();
+        void Initialize_trace_page(stream_id_type stream, NVM::FlashMemory::Physical_Page_Address& address);
+        void Initialize_translation_page(stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& address);
 		virtual void Allocate_block_and_page_in_plane_for_user_write(const stream_id_type streamID, NVM::FlashMemory::Physical_Page_Address& address) = 0;
 		// Allocates initial read data without issuing a fictitious NAND program.
 		// Registers the pending read. Caller must publish mapping/metadata and
@@ -113,10 +123,23 @@ namespace SSD_Components
 		bool Is_having_ongoing_program(const NVM::FlashMemory::Physical_Page_Address& block_address);//Cheks if block has any ongoing program request
 		bool Is_page_valid(Block_Pool_Slot_Type* block, flash_page_ID_type page_id);//Make the page invalid in the block bookkeeping record
 		uint64_t Get_total_block_count() const { return total_block_count; }
+		const TECWearSnapshot& Get_wear_snapshot() const;
+		// Also call after any future initial-wear injection.
+		void Invalidate_wear_snapshot() { tec_dirty = true; }
+        bool Uses_gc_space_eol() const { return Uses_gc_exhaustion_check(end_of_life_mode); }
+        bool Has_pending_flash_operations() const;
+        void Report_gc_space_exhaustion(const NVM::FlashMemory::Physical_Page_Address&,
+            uint64_t required_free_blocks, uint64_t pending_writes);
+		void Configure_end_of_life(const std::string& mode, double tec_threshold_percent);
 		uint64_t Get_bad_block_count() const { return bad_block_count; }
+		uint64_t Get_initial_op_block_budget() const { return original_op_block_budget; }
+		double Get_end_of_life_threshold() const { return end_of_life_threshold; }
+		bool Is_bad_block_retirement_enabled() const { return bad_block_retirement_enabled; }
 		uint64_t Get_remaining_usable_block_count() const;
 		double Get_current_op_ratio() const;
 	protected:
+		mutable bool tec_dirty = true;
+		mutable TECWearSnapshot tec_snapshot;
 		PlaneBookKeepingType ****plane_manager;//Keeps track of plane block usage information
 		GC_and_WL_Unit_Base *gc_and_wl_unit;
 		unsigned int max_allowed_block_erase_count;
@@ -130,6 +153,8 @@ namespace SSD_Components
 		std::string device_id;
 		double overprovisioning_ratio;
 		double end_of_life_threshold;
+		std::string end_of_life_mode = "OP_RATIO";
+		double end_of_life_tec_threshold_percent = 100.0;
 		bool bad_block_retirement_enabled;
 		bool eol_reached;
 		uint64_t total_block_count;

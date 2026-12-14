@@ -138,7 +138,7 @@ namespace SSD_Components
 
 	void TSU_FLIN::Start_simulation() 
 	{
-		Simulator->Register_sim_event(flow_classification_epoch, this, 0, 0);
+		Simulator->Register_sim_event(flow_classification_epoch, this, 0, 0, false);
 	}
 
 	void TSU_FLIN::Validate_simulation_config() {}
@@ -171,7 +171,7 @@ namespace SSD_Components
 				}
 			}
 		}
-		Simulator->Register_sim_event(Simulator->Time() + flow_classification_epoch, this, 0, 0);
+		Simulator->Register_sim_event(Simulator->Time() + flow_classification_epoch, this, 0, 0, false);
 	}
 
 	inline void TSU_FLIN::Prepare_for_transaction_submit()

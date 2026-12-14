@@ -12,6 +12,7 @@ public:
 	double PCIe_Lane_Bandwidth;//uint is GB/s
 	unsigned int PCIe_Lane_Count;
 	sim_time_type SATA_Processing_Delay;//The overall hardware and software processing delay to send/receive a SATA message in nanoseconds
+	bool Trace_Read_Before_Write_Initialization = false;
 	bool Enable_ResponseTime_Logging;
 	sim_time_type ResponseTime_Logging_Period_Length;
 	std::vector<IO_Flow_Parameter_Set*> IO_Flow_Definitions;

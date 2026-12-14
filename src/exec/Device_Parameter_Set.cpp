@@ -1,5 +1,9 @@
 #include "Device_Parameter_Set.h"
+#include "SWANS_Parameter_Set.h"
+#include "../ssd/Device_Lifecycle_Monitor.h"
 #include <algorithm>
+#include <cmath>
+#include <set>
 Device_Parameter_Set::Device_Parameter_Set()
 	: Seed(123),
 	  Enabled_Preconditioning(true),
@@ -50,6 +54,7 @@ Device_Parameter_Set::Device_Parameter_Set()
 	  SWANS_Epoch_Default(40000000000ULL),
 	  SWANS_Epoch_Placement(40000000000ULL),
 	  SWANS_Epoch_Migration(40000000000ULL),
+	  SWANS_Wear_Metric("WRITE_BYTES"),
 	  SWANS_TH_Precautionary(5.0),
 	  SWANS_TH_Critical(15.0),
 	  SWANS_Balance_Unit_Bytes(1024ULL * 1024ULL),
@@ -301,6 +306,11 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	xmlwriter.Write_attribute_string(attr, val);
 
 	attr = "End_of_Life_Threshold";
+    xmlwriter.Write_attribute_string("Trace_Read_Initialization_Enabled", Trace_Read_Initialization_Enabled ? "true" : "false");
+    xmlwriter.Write_attribute_string("SWANS_TEC_Scope", SWANS_TEC_Scope);
+	xmlwriter.Write_attribute_string("End_of_Life_Mode", End_of_Life_Mode);
+	xmlwriter.Write_attribute_string("Unmapped_Read_Policy", Unmapped_Read_Policy);
+	xmlwriter.Write_attribute_string("End_of_Life_TEC_Threshold_Percent", std::to_string(End_of_Life_TEC_Threshold_Percent));
 	val = std::to_string(End_of_Life_Threshold);
 	xmlwriter.Write_attribute_string(attr, val);
 
@@ -433,6 +443,21 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	xmlwriter.Write_attribute_string(attr, val);
 
 	attr = "SWANS_TH_Precautionary";
+	xmlwriter.Write_attribute_string("SWANS_Wear_Metric", SWANS_Wear_Metric);
+	xmlwriter.Write_attribute_string("SWANS_State_Evaluation", SWANS_State_Evaluation);
+	xmlwriter.Write_attribute_string("SWANS_Migration_Trigger", SWANS_Migration_Trigger);
+	xmlwriter.Write_attribute_string("SWANS_Zone_Selection", SWANS_Zone_Selection);
+	xmlwriter.Write_attribute_string("SWANS_TEC_TH_Precautionary_PctPoint", std::to_string(SWANS_TEC_TH_Precautionary_PctPoint));
+	xmlwriter.Write_attribute_string("SWANS_TEC_TH_Critical_PctPoint", std::to_string(SWANS_TEC_TH_Critical_PctPoint));
+	xmlwriter.Write_attribute_double("SWANS_PWL_Alpha", SWANS_PWL_Alpha);
+
+	xmlwriter.Write_attribute_string("SWANS_Zone_Popularity_Mode", SWANS_Zone_Popularity_Mode);
+	xmlwriter.Write_attribute_string("SWANS_Zone_Popularity_Period", std::to_string(SWANS_Zone_Popularity_Period));
+	xmlwriter.Write_attribute_string("op_zone_migration", SWANS_Reserve_Zone_Enabled ? "true" : "false");
+	xmlwriter.Write_attribute_string("SWANS_Migration_Slice_Time", std::to_string(SWANS_Migration_Slice_Time));
+	xmlwriter.Write_attribute_string("SWANS_Migration_Slice_Sectors", std::to_string(SWANS_Migration_Slice_Sectors));
+	xmlwriter.Write_attribute_string("SWANS_Migration_Pause_Duration", std::to_string(SWANS_Migration_Pause_Duration));
+	xmlwriter.Write_attribute_string("SWANS_Migration_Pause_On_Read", SWANS_Migration_Pause_On_Read ? "true" : "false");
 	val = std::to_string(SWANS_TH_Precautionary);
 	xmlwriter.Write_attribute_string(attr, val);
 
@@ -461,6 +486,7 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	xmlwriter.Write_attribute_string(attr, val);
 
 	Flash_Parameters.XML_serialize(xmlwriter);
+	xmlwriter.Write_attribute_string("SWANS_Migration_Mode", SWANS_Migration_Mode);
 	xmlwriter.Write_attribute_string("RAID_Telemetry_Enabled", RAID_Telemetry_Enabled ? "true" : "false");
 	xmlwriter.Write_attribute_string("RAID_Telemetry_Period", std::to_string(RAID_Telemetry_Period));
 
@@ -471,6 +497,8 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 {
 	try
 	{
+		std::set<std::string> reserve_option_names;
+		bool pwl_alpha_seen = false;
 		for (auto param = node->first_node(); param; param = param->next_sibling()) {
 			if (strcmp(param->name(), "Seed") == 0) {
 				std::string val = param->value();
@@ -656,6 +684,28 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 				} else {
 					PRINT_ERROR("Bad_Block_Retirement_Enabled must be true or false")
 				}
+            } else if (strcmp(param->name(), "Trace_Read_Initialization_Enabled") == 0) {
+                const std::string value=param->value();
+                if(value!="true" && value!="false")throw std::invalid_argument("Invalid Trace_Read_Initialization_Enabled");
+                Trace_Read_Initialization_Enabled=value=="true";
+			} else if (strcmp(param->name(), "End_of_Life_Mode") == 0) {
+				End_of_Life_Mode = param->value();
+			} else if (strcmp(param->name(), "Unmapped_Read_Policy") == 0) {
+				Unmapped_Read_Policy = param->value();
+				std::transform(Unmapped_Read_Policy.begin(), Unmapped_Read_Policy.end(), Unmapped_Read_Policy.begin(), ::toupper);
+				if (Unmapped_Read_Policy != "INITIALIZE" && Unmapped_Read_Policy != "IGNORE") {
+					PRINT_ERROR("Unmapped_Read_Policy must be INITIALIZE or IGNORE")
+				}
+			} else if (strcmp(param->name(), "End_of_Life_TEC_Threshold_Percent") == 0) {
+				const std::string value = param->value();
+				size_t end = 0;
+				const double threshold = std::stod(value, &end);
+				if (value.find_first_not_of(" \t\r\n\f\v", end) != std::string::npos)
+					throw std::invalid_argument("Invalid End_of_Life_TEC_Threshold_Percent");
+				if (!std::isfinite(threshold) || threshold <= 0 || threshold > 100) {
+					PRINT_ERROR("End_of_Life_TEC_Threshold_Percent must be in (0, 100]")
+				}
+				End_of_Life_TEC_Threshold_Percent = threshold;
 			} else if (strcmp(param->name(), "End_of_Life_Threshold") == 0) {
 				std::string val = param->value();
 				End_of_Life_Threshold = std::stod(val);
@@ -738,6 +788,20 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 			} else if (strcmp(param->name(), "Stripe_Unit_LBA") == 0) {
 				std::string val = param->value();
 				Stripe_Unit_LBA = std::stoul(val);
+			} else if (std::string(param->name()) == "op_zone_migration"
+				|| std::string(param->name()) == "SWANS_Reserve_Zone_Enabled") {
+				if (!reserve_option_names.insert(param->name()).second)
+					throw std::invalid_argument("Duplicate OP zone migration option");
+				const bool previous = SWANS_Reserve_Zone_Enabled;
+				Set_swans_parameter(param->name(), param->value(), *this);
+				// Older serialized settings contain both aliases with the same value.
+				if (reserve_option_names.size() > 1 && previous != SWANS_Reserve_Zone_Enabled)
+					throw std::invalid_argument("Conflicting OP zone migration aliases");
+			} else if (std::string(param->name()) == "SWANS_Migration_Slice_Time"
+				|| std::string(param->name()) == "SWANS_Migration_Slice_Sectors"
+				|| std::string(param->name()) == "SWANS_Migration_Pause_Duration"
+				|| std::string(param->name()) == "SWANS_Migration_Pause_On_Read") {
+				Set_swans_parameter(param->name(), param->value(), *this);
 			} else if (strcmp(param->name(), "SWANS_Enabled") == 0) {
 				std::string val = param->value();
 				std::transform(val.begin(), val.end(), val.begin(), ::toupper);
@@ -764,6 +828,29 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 			} else if (strcmp(param->name(), "SWANS_Epoch_Migration") == 0) {
 				std::string val = param->value();
 				SWANS_Epoch_Migration = std::stoull(val);
+			} else if (Is_pwl_alpha_option(param->name())) {
+				if (pwl_alpha_seen)
+					throw std::invalid_argument("Specify SWANS_PWL_Alpha or SWANS_PWL_Initial_Threshold_Percent only once");
+				Set_swans_parameter(param->name(), param->value(), *this);
+				pwl_alpha_seen = true;
+			} else if (strcmp(param->name(), "SWANS_Migration_Mode") == 0
+				|| strcmp(param->name(), "SWANS_State_Evaluation") == 0
+                || strcmp(param->name(), "SWANS_TEC_Scope") == 0) {
+				if (!Set_swans_parameter(param->name(), param->value(), *this)) throw std::invalid_argument("Invalid migration mode");
+			} else if (strcmp(param->name(), "SWANS_Migration_Trigger") == 0) {
+				SWANS_Migration_Trigger = param->value();
+			} else if (strcmp(param->name(), "SWANS_Zone_Selection") == 0) {
+				SWANS_Zone_Selection = param->value();
+			} else if (strcmp(param->name(), "SWANS_TEC_TH_Precautionary_PctPoint") == 0) {
+				SWANS_TEC_TH_Precautionary_PctPoint = std::stod(param->value());
+			} else if (strcmp(param->name(), "SWANS_TEC_TH_Critical_PctPoint") == 0) {
+				SWANS_TEC_TH_Critical_PctPoint = std::stod(param->value());
+			} else if (strcmp(param->name(), "SWANS_Wear_Metric") == 0) {
+				SWANS_Wear_Metric = param->value();
+			} else if (strcmp(param->name(), "SWANS_Zone_Popularity_Mode") == 0) {
+				SWANS_Zone_Popularity_Mode = param->value();
+			} else if (strcmp(param->name(), "SWANS_Zone_Popularity_Period") == 0) {
+				SWANS_Zone_Popularity_Period = std::stoull(param->value());
 			} else if (strcmp(param->name(), "SWANS_TH_Precautionary") == 0) {
 				std::string val = param->value();
 				SWANS_TH_Precautionary = std::stod(val);
@@ -805,15 +892,19 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 		if (SWANS_Migration_Working_Queue_Limit == 0 || SWANS_Buffered_Write_Completion_Mode != "DEFERRED") {
 			throw std::invalid_argument("Working queue limit must be positive; only DEFERRED completion is supported");
 		}
-		if (End_of_Life_Threshold < 0.0 || End_of_Life_Threshold >= Overprovisioning_Ratio) {
+        if (!SSD_Components::Uses_op_ratio_threshold(End_of_Life_Mode) && End_of_Life_Mode != "TEC" && End_of_Life_Mode != "GC_NO_SPACE")
+            throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO, TEC, GC_NO_SPACE or OP_RATIO_OR_GC_NO_SPACE");
+		if (SSD_Components::Uses_op_ratio_threshold(End_of_Life_Mode) && (!std::isfinite(End_of_Life_Threshold) || End_of_Life_Threshold < 0.0 || End_of_Life_Threshold >= Overprovisioning_Ratio)) {
 			PRINT_ERROR("End_of_Life_Threshold must be non-negative and smaller than Overprovisioning_Ratio")
 		}
+        if (Trace_Read_Initialization_Enabled && Enabled_Preconditioning)
+            throw std::invalid_argument("Trace read initialization is separate from preconditioning; enable only one");
 		if (Bad_Block_Retirement_Enabled && Flash_Parameters.Block_PE_Cycles_Limit == 0) {
 			PRINT_ERROR("Block_PE_Cycles_Limit must be positive when bad-block retirement is enabled")
 		}
 	}
-	catch (...)
+	catch (const std::exception& e)
 	{
-		PRINT_ERROR("Error in Device_Parameter_Set!")
+		throw std::invalid_argument(std::string("Device_Parameter_Set: ") + e.what());
 	}
 }

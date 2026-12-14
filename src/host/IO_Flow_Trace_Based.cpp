@@ -1,8 +1,11 @@
+#include <cstdlib>
+#include <stdexcept>
 #include "IO_Flow_Trace_Based.h"
 #include "../utils/StringTools.h"
 #include "ASCII_Trace_Definition.h"
 #include "../utils/DistributionTypes.h"
 #include "../ssd/Device_Lifecycle_Monitor.h"
+#include <stdexcept>
 
 namespace Host_Components
 {
@@ -10,10 +13,19 @@ IO_Flow_Trace_Based::IO_Flow_Trace_Based(const sim_object_id_type &name, uint16_
 										 uint16_t nvme_submission_queue_size, uint16_t nvme_completion_queue_size, IO_Flow_Priority_Class::Priority priority_class, double initial_occupancy_ratio,
 										 std::string trace_file_path, Trace_Time_Unit time_unit, unsigned int total_replay_count, unsigned int percentage_to_be_simulated,
 										 HostInterface_Types SSD_device_type, PCIe_Root_Complex *pcie_root_complex, SATA_HBA *sata_hba,
-										 bool enabled_logging, sim_time_type logging_period, std::string logging_file_path) : IO_Flow_Base(name, flow_id, start_lsa_on_device, end_lsa_on_device, io_queue_id, nvme_submission_queue_size, nvme_completion_queue_size, priority_class, 0, initial_occupancy_ratio, 0, SSD_device_type, pcie_root_complex, sata_hba, enabled_logging, logging_period, logging_file_path),
+										 bool enabled_logging, sim_time_type logging_period, std::string logging_file_path, const std::string& trace_directory, const std::string& extension, unsigned int seed, uint64_t gap_ns) : IO_Flow_Base(name, flow_id, start_lsa_on_device, end_lsa_on_device, io_queue_id, nvme_submission_queue_size, nvme_completion_queue_size, priority_class, 0, initial_occupancy_ratio, 0, SSD_device_type, pcie_root_complex, sata_hba, enabled_logging, logging_period, logging_file_path),
 																									  trace_file_path(trace_file_path), time_unit(time_unit), total_replay_no(total_replay_count), percentage_to_be_simulated(percentage_to_be_simulated),
 																									  replay_counter(1), repeat_until_eol(total_replay_count == 0), total_requests_in_file(0), time_offset(0)
 {
+	pool_enabled = !trace_directory.empty();
+	pool_seed = seed;
+	pool_gap_ns = gap_ns;
+	if (pool_enabled) {
+		if (!repeat_until_eol || percentage_to_be_simulated != 100 || !trace_file_path.empty())
+			throw std::invalid_argument("Trace_Directory requires Relay_Count=0, Percentage_To_Be_Executed=100 and an empty File_Path");
+		pool.Initialize(trace_directory, extension, seed, time_unit, gap_ns);
+		this->trace_file_path = pool.Files().front();
+	}
 	if (this->percentage_to_be_simulated > 100)
 	{
 		this->percentage_to_be_simulated = 100;
@@ -28,42 +40,54 @@ IO_Flow_Trace_Based::~IO_Flow_Trace_Based()
 {
 }
 
+void IO_Flow_Trace_Based::Report_results_in_XML(std::string prefix, Utils::XmlWriter& xmlwriter)
+{
+	IO_Flow_Base::Report_results_in_XML(prefix, xmlwriter);
+	if (!pool_enabled) return;
+	auto escaped = [](const std::string& value) {
+		std::string result;
+		for (char ch : value) {
+			if (ch == '&') result += "&amp;";
+			else if (ch == '<') result += "&lt;";
+			else if (ch == '>') result += "&gt;";
+			else result += ch;
+		}
+		return result;
+	};
+	xmlwriter.Write_open_tag(prefix + ".TracePool");
+	xmlwriter.Write_attribute_string("Flow_ID", ID());
+	xmlwriter.Write_attribute_string("Seed", std::to_string(pool_seed));
+	xmlwriter.Write_attribute_string("Inter_File_Gap_NS", std::to_string(pool_gap_ns));
+	xmlwriter.Write_attribute_string("Sampling", "UNIFORM_WITH_REPLACEMENT_SORTED_FILES_MT19937");
+	xmlwriter.Write_attribute_string("Replay_Round", std::to_string(pool.Round()));
+	xmlwriter.Write_attribute_string("Current_File", escaped(pool.Current_file()));
+	for (const auto& path : pool.Files()) xmlwriter.Write_attribute_string("Trace_File", escaped(path));
+	xmlwriter.Write_close_tag();
+}
+
+TraceAnalysis IO_Flow_Trace_Based::Analyze_input(unsigned int spp, bool initialize) const
+{
+    if (pool_enabled) {
+        if (initialize) throw std::invalid_argument("Trace read initialization requires a finite single-file flow; Trace_Directory is unsupported with this option");
+        return TraceAnalysis();
+    }
+    return Analyze_trace(trace_file_path,start_lsa_on_device,end_lsa_on_device,spp,initialize,percentage_to_be_simulated);
+}
+
 Host_IO_Request *IO_Flow_Trace_Based::Generate_next_request()
 {
-	if (current_trace_line.size() == 0 || (!repeat_until_eol && STAT_generated_request_count >= total_requests_to_be_generated))
-	{
-		return NULL;
-	}
-
-	Host_IO_Request *request = new Host_IO_Request;
-	if (current_trace_line[ASCIITraceTypeColumn].compare(ASCIITraceWriteCode) == 0)
-	{
-		request->Type = Host_IO_Request_Type::WRITE;
-		STAT_generated_write_request_count++;
-	}
-	else
-	{
-		request->Type = Host_IO_Request_Type::READ;
-		STAT_generated_read_request_count++;
-	}
-
-	char *pEnd;
-	request->LBA_count = std::strtoul(current_trace_line[ASCIITraceSizeColumn].c_str(), &pEnd, 0);
-
-	request->Start_LBA = std::strtoull(current_trace_line[ASCIITraceAddressColumn].c_str(), &pEnd, 0);
-	if (request->Start_LBA <= (end_lsa_on_device - start_lsa_on_device))
-	{
-		request->Start_LBA += start_lsa_on_device;
-	}
-	else
-	{
-		request->Start_LBA = start_lsa_on_device + request->Start_LBA % (end_lsa_on_device - start_lsa_on_device);
-	}
-
-	request->Arrival_time = Simulator->Time();
-	STAT_generated_request_count++;
-
-	return request;
+    if (current_trace_line.empty() || (!repeat_until_eol && STAT_generated_request_count>=total_requests_to_be_generated)) return nullptr;
+    std::string text;
+    for(const auto& field:current_trace_line){if(!text.empty())text+=' ';text+=field;}
+    const uint64_t line=total_requests_in_file ? STAT_generated_request_count%total_requests_in_file+1 : STAT_generated_request_count+1;
+    const std::string file=pool_enabled?pool.Current_file()+" (pool request sequence)":trace_file_path;
+    auto record=Parse_trace_record(text,file,line);
+    const auto address=Validate_trace_address(record,start_lsa_on_device,end_lsa_on_device,file,line);
+    auto* request=new Host_IO_Request;
+    request->Type=record.Write?Host_IO_Request_Type::WRITE:Host_IO_Request_Type::READ;
+    if(record.Write)++STAT_generated_write_request_count;else ++STAT_generated_read_request_count;
+    request->LBA_count=record.Sectors;request->Start_LBA=address;request->Arrival_time=Simulator->Time();
+    ++STAT_generated_request_count;return request;
 }
 
 void IO_Flow_Trace_Based::NVMe_consume_io_request(Completion_Queue_Entry *io_request)
@@ -77,6 +101,15 @@ void IO_Flow_Trace_Based::SATA_consume_io_request(Host_IO_Request *io_request)
 	IO_Flow_Base::SATA_consume_io_request(io_request);
 }
 
+void IO_Flow_Trace_Based::Prepare_pool_request()
+{
+	const auto r = pool.Next();
+	replay_counter = static_cast<unsigned int>(pool.Round());
+	current_trace_line = {std::to_string(r.Time), std::to_string(r.Device),
+		std::to_string(r.Lba), std::to_string(r.Sectors), r.Write ? "0" : "1"};
+	Simulator->Register_sim_event(r.Time, this, nullptr, 0, false);
+}
+
 void IO_Flow_Trace_Based::Start_simulation()
 {
 	IO_Flow_Base::Start_simulation();
@@ -85,6 +118,13 @@ void IO_Flow_Trace_Based::Start_simulation()
 			SSD_Components::Device_Lifecycle_Monitor::Record_eol_replay_round(replay_counter);
 		});
 	}
+	if (pool_enabled) {
+		total_requests_to_be_generated = 0;
+		progress_repeat_size = pool.Requests();
+		Prepare_pool_request();
+		return;
+	}
+    const auto checked=Analyze_input(1,false);
 	std::string trace_line;
 	char *pEnd;
 
@@ -106,6 +146,15 @@ void IO_Flow_Trace_Based::Start_simulation()
 			break;
 		}
 		total_requests_in_file++;
+        if (Initialization_scan_record) {
+            LHA_type address = std::strtoull(current_trace_line[ASCIITraceAddressColumn].c_str(), &pEnd, 0);
+            if (address > end_lsa_on_device - start_lsa_on_device)
+                throw std::out_of_range("Trace initialization outside host stream; no address folding");
+            address += start_lsa_on_device;
+            unsigned int sectors = std::strtoul(current_trace_line[ASCIITraceSizeColumn].c_str(), &pEnd, 0);
+            Initialization_scan_record(total_requests_in_file, address, sectors,
+                current_trace_line[ASCIITraceTypeColumn].compare(ASCIITraceWriteCode) == 0);
+        }
 		sim_time_type prev_time = last_request_arrival_time;
 		last_request_arrival_time = std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10);
 		if (last_request_arrival_time < prev_time)
@@ -134,12 +183,23 @@ void IO_Flow_Trace_Based::Start_simulation()
 		total_requests_to_be_generated = total_requests_in_file * total_replay_no;
 	}
 
+    if (Initialization_scan_finished) {
+        const uint64_t executed_first_pass = repeat_until_eol || total_replay_no != 1
+            ? total_requests_in_file : total_requests_to_be_generated;
+        Initialization_scan_finished(total_requests_in_file, executed_first_pass);
+    }
 	trace_file.open(trace_file_path);
 	current_trace_line.clear();
 	std::getline(trace_file, trace_line);
 	Utils::Helper_Functions::Remove_cr(trace_line);
 	Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
-	Simulator->Register_sim_event(std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this);
+	Simulator->Register_sim_event(std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this, nullptr, 0, false);
+}
+
+void IO_Flow_Trace_Based::Rebase_trace_start(sim_time_type offset)
+{
+    time_offset = offset;
+    next_logging_milestone += offset;
 }
 
 void IO_Flow_Trace_Based::Validate_simulation_config()
@@ -159,6 +219,10 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 		Submit_io_request(request);
 	}
 
+	if (pool_enabled) {
+		if (!SSD_Components::Device_Lifecycle_Monitor::Has_reached_end_of_life()) Prepare_pool_request();
+		return;
+	}
 	if (repeat_until_eol || STAT_generated_request_count < total_requests_to_be_generated)
 	{
 		std::string trace_line;
@@ -186,7 +250,7 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 			PRINT_ERROR("Malformed or empty trace record while replaying: " << trace_file_path)
 		}
 		char *pEnd;
-		Simulator->Register_sim_event(time_offset + std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this);
+		Simulator->Register_sim_event(time_offset + std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this, nullptr, 0, false);
 	}
 }
 
@@ -195,6 +259,7 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 										 const std::function<page_status_type(LHA_type lha)>& Find_NVM_subunit_access_bitmap)
 {
 	stats.Type = Utils::Workload_Type::TRACE_BASED;
+	stats.Address_distribution_type = Utils::Address_Distribution_Type::RANDOM_UNIFORM;
 	stats.Stream_id = io_queue_id - 1; //In MQSim, there is a simple relation between stream id and the io_queue_id of NVMe
 	stats.Min_LHA = start_lsa_on_device;
 	stats.Max_LHA = end_lsa_on_device;
@@ -224,6 +289,7 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 	sim_time_type sum_inter_arrival = 0;
 	uint64_t sum_request_size = 0;
 	std::vector<std::string> line_splitted;
+    uint64_t statistics_line=0;
 	while (std::getline(trace_file_temp, trace_line))
 	{
 		Utils::Helper_Functions::Remove_cr(trace_line);
@@ -242,21 +308,25 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 		sim_time_type diff = (last_request_arrival_time - prev_time) / 1000; //The arrival rate histogram is stored in the microsecond unit
 		sum_inter_arrival += last_request_arrival_time - prev_time;
 
-		unsigned int LBA_count = std::strtoul(line_splitted[ASCIITraceSizeColumn].c_str(), &pEnd, 0);
-		sum_request_size += LBA_count;
-		LHA_type start_LBA = std::strtoull(line_splitted[ASCIITraceAddressColumn].c_str(), &pEnd, 0);
-		if (start_LBA <= (end_lsa_on_device - start_lsa_on_device))
-		{
-			start_LBA += start_lsa_on_device;
-		}
-		else
-		{
-			start_LBA = start_lsa_on_device + start_LBA % (end_lsa_on_device - start_lsa_on_device);
-		}
+        const auto record=Parse_trace_record(trace_line,trace_file_path,++statistics_line);
+        unsigned int LBA_count=record.Sectors;
+        sum_request_size+=LBA_count;
+        LHA_type start_LBA=Validate_trace_address(record,start_lsa_on_device,end_lsa_on_device,trace_file_path,statistics_line);
 		LHA_type end_LBA = start_LBA + LBA_count - 1;
 		if (end_LBA > end_lsa_on_device)
 		{
 			end_LBA = start_lsa_on_device + (end_LBA - end_lsa_on_device) - 1;
+		}
+
+		// If the loop reaches the device end, it wraps before it can exceed end_LBA.
+		if (start_LBA <= end_LBA && end_LBA >= end_lsa_on_device)
+		{
+			std::cerr << "ERROR: Trace statistics would loop indefinitely after LBA wrap"
+				<< " in " << trace_file_path
+				<< " (start LBA=" << start_LBA << ", adjusted end LBA=" << end_LBA
+				<< ", device LBA range=[" << start_lsa_on_device << ", " << end_lsa_on_device
+				<< "], request size=" << LBA_count << " sectors)" << std::endl;
+			std::exit(EXIT_FAILURE);
 		}
 
 		//Address access pattern statistics

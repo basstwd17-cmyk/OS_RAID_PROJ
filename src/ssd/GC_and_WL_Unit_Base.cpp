@@ -1,5 +1,14 @@
 #include "GC_and_WL_Unit_Base.h"
 #include "Device_Lifecycle_Monitor.h"
+#include <algorithm>
+
+namespace {
+	unsigned int threshold_for_blocks(unsigned int usable_blocks, double ratio, unsigned int minimum)
+	{
+		// Preserve the existing truncation and minimum-threshold rules.
+		return std::max(minimum, static_cast<unsigned int>(ratio * static_cast<double>(usable_blocks)));
+	}
+}
 
 namespace SSD_Components
 {
@@ -17,17 +26,19 @@ namespace SSD_Components
 		block_no_per_plane(block_no_per_plane), pages_no_per_block(page_no_per_block), sector_no_per_page(sector_no_per_page),
 		dynamic_wearleveling_enabled(dynamic_wearleveling_enabled), static_wearleveling_enabled(static_wearleveling_enabled), static_wearleveling_threshold(static_wearleveling_threshold)
 	{
-		block_pool_gc_threshold = (unsigned int)(gc_threshold * (double)block_no_per_plane);
-		if (block_pool_gc_threshold < 1) {
-			block_pool_gc_threshold = 1;
-		}
-		block_pool_gc_hard_threshold = (unsigned int)(gc_hard_threshold * (double)block_no_per_plane);
-		if (block_pool_gc_hard_threshold < 1) {
-			block_pool_gc_hard_threshold = 1;
-		}
 		random_pp_threshold = (unsigned int)(rho * pages_no_per_block);
-		if (block_pool_gc_threshold < max_ongoing_gc_reqs_per_plane) {
-			block_pool_gc_threshold = max_ongoing_gc_reqs_per_plane;
+		const unsigned int initial_threshold = Get_minimum_number_of_free_pages_before_GC();
+		const unsigned int initial_hard_threshold = threshold_for_blocks(block_no_per_plane, gc_hard_threshold, 1U);
+		for (unsigned int channel = 0; channel < channel_count; ++channel) {
+			for (unsigned int chip = 0; chip < chip_no_per_channel; ++chip) {
+				for (unsigned int die = 0; die < die_no_per_chip; ++die) {
+					for (unsigned int plane = 0; plane < plane_no_per_die; ++plane) {
+						auto& entry = block_manager->plane_manager[channel][chip][die][plane];
+						entry.GC_threshold = initial_threshold;
+						entry.GC_hard_threshold = initial_hard_threshold;
+					}
+				}
+			}
 		}
 	}
 
@@ -219,10 +230,27 @@ namespace SSD_Components
 
 	unsigned int GC_and_WL_Unit_Base::Get_minimum_number_of_free_pages_before_GC()
 	{
-		return block_pool_gc_threshold;
-		/*if (preemptible_gc_enabled)
-			return block_pool_gc_hard_threshold;
-		else return block_pool_gc_threshold;*/
+		// Called only by startup preconditioning, before blocks can retire.
+		return threshold_for_blocks(block_no_per_plane, gc_threshold, std::max(1U, max_ongoing_gc_reqs_per_plane));
+	}
+
+	unsigned int GC_and_WL_Unit_Base::Get_gc_threshold_for_plane(const NVM::FlashMemory::Physical_Page_Address& plane_address) const
+	{
+		return block_manager->Get_plane_bookkeeping_entry(plane_address)->GC_threshold;
+	}
+
+	unsigned int GC_and_WL_Unit_Base::Get_gc_hard_threshold_for_plane(const NVM::FlashMemory::Physical_Page_Address& plane_address) const
+	{
+		return block_manager->Get_plane_bookkeeping_entry(plane_address)->GC_hard_threshold;
+	}
+
+	void GC_and_WL_Unit_Base::Update_gc_thresholds_for_plane(const NVM::FlashMemory::Physical_Page_Address& plane_address)
+	{
+		PlaneBookKeepingType* plane = block_manager->Get_plane_bookkeeping_entry(plane_address);
+		// Capacity accounting has already removed the newly retired block.
+		const unsigned int usable_blocks = plane->Total_pages_count / pages_no_per_block;
+		plane->GC_threshold = threshold_for_blocks(usable_blocks, gc_threshold, std::max(1U, max_ongoing_gc_reqs_per_plane));
+		plane->GC_hard_threshold = threshold_for_blocks(usable_blocks, gc_hard_threshold, 1U);
 	}
 
 	bool GC_and_WL_Unit_Base::Use_dynamic_wearleveling()
@@ -240,6 +268,20 @@ namespace SSD_Components
 		PlaneBookKeepingType* pbke = &(block_manager->plane_manager[plane_address.ChannelID][plane_address.ChipID][plane_address.DieID][plane_address.PlaneID]);
 		return block_manager->Get_pool_size(plane_address) < max_ongoing_gc_reqs_per_plane;
 	}
+
+    bool GC_and_WL_Unit_Base::Has_reclaimable_victim(const NVM::FlashMemory::Physical_Page_Address& address)
+    {
+        auto* plane = block_manager->Get_plane_bookkeeping_entry(address);
+        for (unsigned b=0;b<block_no_per_plane;++b) {
+            const auto& block = plane->Blocks[b];
+            if (!is_safe_gc_wl_candidate(plane,b) || !block.Invalid_page_count || !block.Current_page_write_index) continue;
+            if (block_selection_policy != GC_Block_Selection_Policy_Type::RANDOM && block_selection_policy != GC_Block_Selection_Policy_Type::FIFO
+                && block.Current_page_write_index != pages_no_per_block) continue;
+            if (block_selection_policy == GC_Block_Selection_Policy_Type::RANDOM_PP && block.Invalid_page_count < random_pp_threshold) continue;
+            if (has_gc_copy_capacity(plane,b)) return true;
+        }
+        return false;
+    }
 
 	bool GC_and_WL_Unit_Base::is_safe_gc_wl_candidate(const PlaneBookKeepingType* plane_record, const flash_block_ID_type gc_wl_candidate_block_id)
 	{

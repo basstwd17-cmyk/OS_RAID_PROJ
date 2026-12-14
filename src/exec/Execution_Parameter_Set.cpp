@@ -28,7 +28,7 @@ void Execution_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 				SSD_Device_Configuration.XML_deserialize(param);
 			}
 		}
-	} catch (...) {
-		PRINT_ERROR("Error in the Execution_Parameter_Set!")
+	} catch (const std::exception& e) {
+		throw std::invalid_argument(std::string("Execution_Parameter_Set: ") + e.what());
 	}
 }

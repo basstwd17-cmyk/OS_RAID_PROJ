@@ -173,8 +173,8 @@ inline void Input_Stream_Manager_SATA::Handle_arrived_write_data(User_Request* r
 			}
 			LPA_type lpa = internal_lsa / host_interface->sectors_per_page;
 
-			page_status_type temp = ~(0xffffffffffffffff << (int)transaction_size);
-			access_status_bitmap = temp << (int)(internal_lsa % host_interface->sectors_per_page);
+			access_status_bitmap = user_request->Page_sector_mask ? user_request->Page_sector_mask
+				: sector_range_bitmap(internal_lsa % host_interface->sectors_per_page, transaction_size);
 
 			if (user_request->Type == UserRequestType::READ) {
 				NVM_Transaction_Flash_RD* transaction = new NVM_Transaction_Flash_RD(Transaction_Source_Type::USERIO, SATA_STREAM_ID,

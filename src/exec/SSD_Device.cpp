@@ -189,6 +189,7 @@ SSD_Device::SSD_Device(Device_Parameter_Set *parameters, std::vector<IO_Flow_Par
 												  parameters->Overprovisioning_Ratio, parameters->Bad_Block_Retirement_Enabled,
 												  parameters->End_of_Life_Threshold);
 		ftl->BlockManager = fbm;
+		fbm->Configure_end_of_life(parameters->End_of_Life_Mode, parameters->End_of_Life_TEC_Threshold_Percent);
 
 		//Step 7: create Address_Mapping_Unit
 		SSD_Components::Address_Mapping_Unit_Base *amu;
@@ -291,6 +292,10 @@ SSD_Device::SSD_Device(Device_Parameter_Set *parameters, std::vector<IO_Flow_Par
 			throw std::invalid_argument("No implementation is available fo the secified address mapping strategy");
 		}
 		Simulator->AddObject(amu);
+		if (parameters->Unmapped_Read_Policy == "IGNORE" && parameters->Address_Mapping != SSD_Components::Flash_Address_Mapping_Type::PAGE_LEVEL) {
+			throw std::invalid_argument("Unmapped_Read_Policy=IGNORE requires PAGE_LEVEL mapping");
+		}
+		amu->Set_ignore_unmapped_reads(parameters->Unmapped_Read_Policy == "IGNORE");
 		ftl->Address_Mapping_Unit = amu;
 
 		//Step 8: create GC_and_WL_unit

@@ -1,5 +1,7 @@
 # MQSim RAID0 + SWANS
 
+This version combines trace initialization, optimized partial writes during on-demand migration and a choice of SSD end-of-life criteria. The [TEC_PWL guide](docs/tec-pwl-alpha.md) covers the adjustable migration threshold and includes a two-SSD validation run.
+
 **A research simulator for studying write distribution, data migration, and SSD wear across a RAID0 array.**
 
 This project extends [MQSim](https://github.com/CMU-SAFARI/MQSim), the FAST 2018 SSD simulator, with a host-side RAID0 controller and an optional SWANS placement/migration policy. Compare ordinary RAID0 with policies that redistribute writes and move logical zones between SSDs, while observing the underlying NAND activity.
@@ -17,7 +19,7 @@ MQSim supplies NVMe/SATA host interfaces, the flash translation layer (FTL), NAN
 | Multi-SSD array | RAID0 striping, request splitting, completion aggregation, and per-SSD accounting |
 | Placement and migration | Logical zone directory, write-imbalance tracking, redirect decisions, and completion-driven inter-SSD migration |
 | Migration interaction | Deferred writes, backpressure, source discard, and coordination with FTL GC barriers |
-| Endurance | Bad-block retirement, remaining-overprovisioning end-of-life (EOL), and a snapshot at the first EOL event |
+| Endurance | Bad-block retirement, remaining OP or GC exhaustion, and a snapshot at the first EOL event |
 | Observability | Host bytes, NAND programs/erases, bad blocks, migration records, and CSV telemetry |
 | Correctness fixes | Initial-read allocation/accounting, GC page metadata initialization, and GC retry after outstanding I/O completes |
 
@@ -36,18 +38,11 @@ Synthetic workload or trace
      XML reports + CSV telemetry
 ```
 
-## Choose a branch
+## Experiment configuration
 
-Status checked on **2026-11-06**. Record the commit SHA used for every experiment.
+The [team SSD settings](ssdconfig.xml) use TEC for placement and migration, a progressive threshold with α = 0.5, one reserve zone per SSD and direct initialization of reads before the first write. Start with the [single-flow workload template](examples/tec-pwl/workload-trace.xml). Set its file path to the trace for your experiment. An optional `-s` [policy overlay](examples/tec-pwl/alpha-025.xml) can override individual SWANS parameters.
 
-| Branch | Purpose | Reference commit |
-|---|---|---|
-| [`main`](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/main) | Merged RAID0/SWANS baseline, including initial-read and GC progress fixes | `dd867a9` |
-| [`experiment/tec-swans-src-only`](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/experiment/tec-swans-src-only) | Additional policies from PR #3, with Makefile header dependency tracking | `aba1b9d` |
-
-The experiment branch adds `BAD_BLOCK_COUNT` / `TEC` / `WRITE_BYTES` wear metrics, configurable migration triggers and zone selection, two-stage OP-zone exchange, trace-pool replay, and OP-ratio/TEC EOL modes. It also accepts an optional `-s` SWANS configuration file. These extensions are **not yet merged into `main`**.
-
-The experiment branch retains the `main` XML files: selecting the branch does not automatically enable TEC or OP-zone exchange. Its added sources match PR #3 at `5e9e2fe`. See that snapshot's [configuration examples](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/5e9e2fe6d42831c23d6720bd3169735b5fbc628b/examples/advanced-swans) and [policy documentation](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/5e9e2fe6d42831c23d6720bd3169735b5fbc628b/docs); they are not bundled in the source-only branch.
+This implementation incorporates [the TEC and lazy migration work](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/860c1be2ed720527d7a8cb05f91607bb34ac7635) and [the mapping, prefill and GC changes](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/e136e7bbf4dbf6e9b5fe9352c21c092f0e494048). For the earlier RAID0/SWANS baseline, see [bc42b3d](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/bc42b3d6c226b6ac8568108a90ce5ba07ee3c598).
 
 ## Build
 
@@ -59,7 +54,7 @@ cd OS_RAID_PROJ
 git rev-parse HEAD
 ```
 
-For the experiment branch, replace `--branch main` with `--branch experiment/tec-swans-src-only`. Use separate checkout folders to compare versions.
+Record the commit SHA and effective XML configuration for every run.
 
 ### Windows / PowerShell
 
@@ -83,7 +78,7 @@ make -j4
 
 The result is `MQSim`. Linux build rules are present; the validation reported below was performed on Windows.
 
-On `main`, run `make clean` before rebuilding after header changes or switching source versions (`mingw32-make clean` on Windows). The experiment branch additionally tracks header dependencies through `.d` files. Neither of these two branches defines `make test`.
+The Makefile tracks header dependencies through `.d` files. Use the validation scripts below after building.
 
 ## First run without an external trace
 
@@ -151,7 +146,7 @@ Expected: **1,000 completed host requests, including 750 writes**, in `demo/work
 
 ## Run your own trace
 
-Use `demo/workload.xml` as a **single-flow template**, save it as a separate file such as `workload_trace.xml`, and change `File_Path`. Relative trace paths resolve from the process working directory, so use an absolute path or always launch from the repository root.
+For the local team settings, use the [single-flow trace template](examples/tec-pwl/workload-trace.xml). Reserve-zone migration requires one flow and the device data cache turned off. The first two scenarios in the root `workload.xml` each use two flows. Keep a personal copy of the template as `workload_trace.xml`, set `File_Path` to your own converted trace and check its time unit. Relative paths resolve from the process working directory. The template repeats the trace until EOL. Use `Relay_Count=1` for a single-pass check.
 
 Match `Channel_IDs`, `Chip_IDs`, `Die_IDs`, and `Plane_IDs` to the SSD configuration. To use all resources in the root `ssdconfig.xml`, these lists are respectively `0,1`, `0`, `0,1,2,3`, and `0,1,2,3`.
 
@@ -170,7 +165,7 @@ For example, a 4 KiB write followed by a read of the same address:
 
 LBAs and request sizes use **512-byte sectors**; `0` means write and `1` means read. Use nondecreasing timestamps and a matching `Time_Unit` (nanoseconds above). Raw MSRC CSV files must be converted first. A developer's local `analysis/` conversion scripts are not part of a fresh clone.
 
-Set `Relay_Count=1` for one pass. `Relay_Count=0` requests replay until EOL; with `main`'s OP-based EOL, bad-block retirement must be enabled. Confirm finite runs complete before endurance experiments.
+Use `Relay_Count=1` for a single pass. Use `Relay_Count=0` to replay a write-bearing trace until EOL. OP-based replay requires bad-block retirement. Check the single-pass result before starting an endurance experiment.
 
 ```powershell
 .\MQSim.exe -i ssdconfig.xml -w workload_trace.xml
@@ -186,19 +181,26 @@ The root `ssdconfig.xml` is an experiment configuration, not a calibrated commer
 |---|---|---|
 | `SSD_Count` | `4` | SSD backends |
 | `Stripe_Unit_LBA` / `SWANS_Zone_Size_LBA` | `32768` / `32768` | 16 MiB stripe and zone |
-| `SWANS_Enabled` | `true` | Set `false` for ordinary RAID0 |
+| `SWANS_Enabled` | `true` | For ordinary RAID0, set this and `op_zone_migration` to `false` and use `EAGER` |
+| `op_zone_migration` | `true` | Reserve one hidden zone per SSD for exchanges |
+| `SWANS_Zone_Popularity_Mode` | `HALF_DECAY` | Halve all zone scores after each completed migration |
+| `Ideal_Mapping_Table` / `Trace_Read_Initialization_Enabled` | `true` / `true` | Ideal mapping and direct initialization for reads before the first write |
+| `SWANS_State_Evaluation` / `SWANS_TEC_Scope` | `TEC_PWL` / `FULL_POLICY` | Use TEC for migration and placement |
+| `SWANS_PWL_Alpha` | `0.5` | Fraction of remaining wear headroom, from 0 to 1 |
+| `SWANS_Migration_Mode` | `EAGER` | Use `ON_DEMAND` for a single eligible flow |
 | `SWANS_Epoch_Placement` / `SWANS_Epoch_Migration` | `80000000000` / `120000000000` | 80 s / 120 s of simulated time |
 | `SWANS_Balance_Unit_Bytes` | `1048576` | One write unit = cumulative bytes / 1 MiB |
 | `SWANS_Max_Concurrent_Migrations` | `1` | Keep at one for the evaluated path |
 | `SWANS_Migration_Working_Queue_Limit` | `64` | Waiting requests per migration task, not a 64-byte buffer |
 | `Block_PE_Cycles_Limit` | `25` | Accelerated endurance setting |
-| `Overprovisioning_Ratio` / `End_of_Life_Threshold` | `0.20` / `0.05` | Initial NAND OP / remaining-OP EOL threshold |
+| `End_of_Life_Mode` | `OP_RATIO_OR_GC_NO_SPACE` | Stop on the first remaining-OP threshold crossing or confirmed GC space exhaustion |
+| `Overprovisioning_Ratio` / `End_of_Life_Threshold` | `0.10` / `0.05` | Initial OP and remaining-OP limit as fractions of total physical blocks |
 | `GC_Exec_Threshold` / `GC_Hard_Threshold` | `0.10` / `0.005` | Converted to block counts using initial blocks per plane |
 | `RAID_Telemetry_Period` | `40000000000` | 40 s sampling, plus event/final samples |
 
 The root geometry models 32 GiB raw NAND per SSD before OP, with TLC, 4 KiB pages, and no device data cache. GC thresholds are not recalculated to exclude retired blocks. Raising thresholds and changing the denominator have different effects; neither alone proves a GC progress issue is resolved.
 
-For RAID0/SWANS comparisons, hold trace, seed, geometry, timing, and other settings constant and change only `SWANS_Enabled`. Cross-SSD SWANS policies are distinct from the within-SSD dynamic/static wear-leveling options. See the [configuration reference](docs/configuration-reference.md) for inherited parameters and output fields.
+For a plain RAID0 control, disable SWANS and reserve-zone migration, select `EAGER`, and keep the same trace, seed, hardware and timing. Record the change in visible capacity when disabling reserve zones. Cross-SSD SWANS policies are distinct from the within-SSD dynamic/static wear-leveling options. See the [configuration reference](docs/configuration-reference.md) for inherited parameters and output fields.
 
 ## Understand the results
 
@@ -211,9 +213,19 @@ For `workload_trace.xml`, scenario 1 produces:
 
 Host writes, migration writes, NAND page programs, and block erases measure different things. RAID-wide completion values repeated on per-SSD CSV rows must not be summed across those rows.
 
-The first-EOL snapshot and final snapshot can differ because issued work may continue after the EOL boundary. Use the same snapshot definition for lifetime comparisons. Record the commit, trace/version, seed, input XML files, completion status, and termination reason with each result.
+The first EOL event stops the simulation immediately. With the combined mode, check `EOL_Reason` for `OP_RATIO` (remaining OP at or below the limit) or `GC_NO_SPACE` (a blocked write requires space that GC cannot recover). A lack of GC candidates alone does not trigger this stop. Report these outcomes separately and use completed host writes at that boundary. A finite trace can end with `EOL_Triggered=false`. Record the build, trace/version, seed, input XML files, completion status, and termination reason with each result.
 
 ## Validation and limitations
+
+Run the following after building. Each check creates synthetic inputs in a new output directory. Use a fresh path for each run.
+
+```powershell
+python validation/validate_combined_eol.py --binary .\MQSim.exe --output runs/eol
+python validation/validate_pwl_alpha.py --binary .\MQSim.exe --output runs/alpha
+python validation/validate_lazy_page_writes.py --binary .\MQSim.exe --output runs/pages
+```
+
+The combined EOL tests use Eager and Lazy execution, with finite input, replay until EOL and independent OP and GC stopping cases.
 
 - The merged initial-read/GC retry fixes passed six small regressions: first read, starvation, burst writes, spaced writes, overlapping reads/writes, and partial overwrites. See [PR #2](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/pull/2).
 - Experiment snapshot `aba1b9d` was built with its Makefile on Windows/LLVM-MinGW. The same six regressions and four policy smoke suites (wear trigger, advanced SWANS, OP exchange, EOL modes) passed. The policy suites are in [PR #3's snapshot](https://github.com/basstwd17-cmyk/OS_RAID_PROJ/tree/5e9e2fe6d42831c23d6720bd3169735b5fbc628b/tests); they are not bundled in the source-only branch. The earlier six-case harness is local to the project workspace.

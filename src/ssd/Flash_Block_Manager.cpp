@@ -34,6 +34,9 @@ namespace SSD_Components
 		PlaneBookKeepingType *plane_record = &plane_manager[page_address.ChannelID][page_address.ChipID][page_address.DieID][page_address.PlaneID];
 		plane_record->Valid_pages_count++;
 		plane_record->Free_pages_count--;		
+        const bool rotated = plane_record->Data_wf[stream_id]->Current_page_write_index == pages_no_per_block;
+        if (rotated)
+            plane_record->Data_wf[stream_id] = plane_record->Get_a_free_block(stream_id, false);
 		page_address.BlockID = plane_record->Data_wf[stream_id]->BlockID;
 		page_address.PageID = plane_record->Data_wf[stream_id]->Current_page_write_index++;
 		if (for_read_initialization) {
@@ -45,9 +48,9 @@ namespace SSD_Components
 		}
 
 		//The current write frontier block is written to the end
-		if(plane_record->Data_wf[stream_id]->Current_page_write_index == pages_no_per_block) {
+		if (rotated || plane_record->Data_wf[stream_id]->Current_page_write_index == pages_no_per_block) {
 			//Assign a new write frontier block
-			plane_record->Data_wf[stream_id] = plane_record->Get_a_free_block(stream_id, false);
+            // Keep the full frontier until a subsequent allocation needs a new block.
 			// Initial reads must publish both mapping and flash metadata before
 			// GC can inspect this now-closed block. Their caller checks GC next.
 			if (!for_read_initialization) {
@@ -63,15 +66,18 @@ namespace SSD_Components
 		PlaneBookKeepingType *plane_record = &plane_manager[page_address.ChannelID][page_address.ChipID][page_address.DieID][page_address.PlaneID];
 		plane_record->Valid_pages_count++;
 		plane_record->Free_pages_count--;		
+        const bool rotated = plane_record->GC_wf[stream_id]->Current_page_write_index == pages_no_per_block;
+        if (rotated)
+            plane_record->GC_wf[stream_id] = plane_record->Get_a_free_block(stream_id, false);
 		page_address.BlockID = plane_record->GC_wf[stream_id]->BlockID;
 		page_address.PageID = plane_record->GC_wf[stream_id]->Current_page_write_index++;
 		program_transaction_issued(page_address);
 
 		
 		//The current write frontier block is written to the end
-		if (plane_record->GC_wf[stream_id]->Current_page_write_index == pages_no_per_block) {
+		if (rotated || plane_record->GC_wf[stream_id]->Current_page_write_index == pages_no_per_block) {
 			//Assign a new write frontier block
-			plane_record->GC_wf[stream_id] = plane_record->Get_a_free_block(stream_id, false);
+            // Keep the full frontier until a subsequent allocation needs a new block.
 			gc_and_wl_unit->Check_gc_required(plane_record->Get_free_block_pool_size(), page_address);
 		}
 		plane_record->Check_bookkeeping_correctness(page_address);
@@ -116,14 +122,17 @@ namespace SSD_Components
 		PlaneBookKeepingType *plane_record = &plane_manager[page_address.ChannelID][page_address.ChipID][page_address.DieID][page_address.PlaneID];
 		plane_record->Valid_pages_count++;
 		plane_record->Free_pages_count--;
+        const bool rotated = plane_record->Translation_wf[streamID]->Current_page_write_index == pages_no_per_block;
+        if (rotated)
+            plane_record->Translation_wf[streamID] = plane_record->Get_a_free_block(streamID, true);
 		page_address.BlockID = plane_record->Translation_wf[streamID]->BlockID;
 		page_address.PageID = plane_record->Translation_wf[streamID]->Current_page_write_index++;
 		program_transaction_issued(page_address);
 
 		//The current write frontier block for translation pages is written to the end
-		if (plane_record->Translation_wf[streamID]->Current_page_write_index == pages_no_per_block) {
+		if (rotated || plane_record->Translation_wf[streamID]->Current_page_write_index == pages_no_per_block) {
 			//Assign a new write frontier block
-			plane_record->Translation_wf[streamID] = plane_record->Get_a_free_block(streamID, true);
+            // Keep the full frontier until a subsequent allocation needs a new block.
 			if (!is_for_gc) {
 				gc_and_wl_unit->Check_gc_required(plane_record->Get_free_block_pool_size(), page_address);
 			}
@@ -134,6 +143,11 @@ namespace SSD_Components
 	inline void Flash_Block_Manager::Invalidate_page_in_block(const stream_id_type stream_id, const NVM::FlashMemory::Physical_Page_Address& page_address)
 	{
 		PlaneBookKeepingType* plane_record = &plane_manager[page_address.ChannelID][page_address.ChipID][page_address.DieID][page_address.PlaneID];
+        const auto &block = plane_record->Blocks[page_address.BlockID];
+        if (page_address.PageID >= block.Current_page_write_index
+            || (block.Invalid_page_bitmap[page_address.PageID / 64] & (uint64_t(1) << (page_address.PageID % 64))))
+            throw std::logic_error("Duplicate or unwritten physical page invalidation");
+
 		plane_record->Invalid_pages_count++;
 		plane_record->Valid_pages_count--;
 		if (plane_record->Blocks[page_address.BlockID].Stream_id != stream_id) {
@@ -164,6 +178,7 @@ namespace SSD_Components
 		plane_record->Invalid_pages_count -= reclaimed_pages;
 
 		block->Erase();
+		Invalidate_wear_snapshot(); // Before retirement/EOL observers.
 		if (Retire_block_if_worn_out(block, block_address)) {
 			const unsigned int retired_free_pages = reclaimed_pages + unwritten_pages;
 			if (plane_record->Free_pages_count < retired_free_pages) {
@@ -171,12 +186,15 @@ namespace SSD_Components
 			}
 			plane_record->Total_pages_count -= pages_no_per_block;
 			plane_record->Free_pages_count -= retired_free_pages;
+			gc_and_wl_unit->Update_gc_thresholds_for_plane(block_address);
 			// Notify observers after capacity accounting and the pool record are consistent.
 			Check_end_of_life();
 			return;
 		}
 		plane_record->Add_to_free_block_pool(block, gc_and_wl_unit->Use_dynamic_wearleveling());
 		plane_record->Check_bookkeeping_correctness(block_address);
+		// TEC can cross its threshold before any block retires.
+		Check_end_of_life();
 	}
 
 	inline unsigned int Flash_Block_Manager::Get_pool_size(const NVM::FlashMemory::Physical_Page_Address& plane_address)
