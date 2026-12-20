@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <stdexcept>
 #include "../sim/Engine.h"
 #include "Host_Interface_NVMe.h"
@@ -117,7 +118,9 @@ inline void Input_Stream_Manager_NVMe::Handle_arrived_write_data(User_Request *r
 	inline void Input_Stream_Manager_NVMe::Handle_serviced_request(User_Request *request)
 	{
 		stream_id_type stream_id = request->Stream_id;
-		((Input_Stream_NVMe *)input_streams[request->Stream_id])->Waiting_user_requests.remove(request);
+		auto &waiting = ((Input_Stream_NVMe *)input_streams[request->Stream_id])->Waiting_user_requests;
+		auto waiting_pos = std::find(waiting.begin(), waiting.end(), request); // each request is queued once
+		if (waiting_pos != waiting.end()) waiting.erase(waiting_pos);
 		if (!host_interface->Is_internal_submission()) {
 			((Input_Stream_NVMe *)input_streams[stream_id])->On_the_fly_requests--;
 		}

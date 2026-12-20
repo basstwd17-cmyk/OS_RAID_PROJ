@@ -1,4 +1,5 @@
 #include "Flash_Transaction_Queue.h"
+#include <stdexcept>
 
 namespace SSD_Components
 {
@@ -16,37 +17,68 @@ namespace SSD_Components
 	void Flash_Transaction_Queue::push_back(NVM_Transaction_Flash* const& transaction)
 	{
 		RequestQueueProbe.EnqueueRequest(transaction);
-		return list<NVM_Transaction_Flash*>::push_back(transaction);
+		list<NVM_Transaction_Flash*>::push_back(transaction);
+		if (indexed) buckets[bucket_key(transaction->Address.DieID, transaction->Address.PageID)].push_back({ transaction, std::prev(end()) });
 	}
 
 	void Flash_Transaction_Queue::push_front(NVM_Transaction_Flash* const& transaction)
 	{
 		RequestQueueProbe.EnqueueRequest(transaction);
-		return list<NVM_Transaction_Flash*>::push_front(transaction);
+		list<NVM_Transaction_Flash*>::push_front(transaction);
+		if (indexed) {
+			auto& bucket = buckets[bucket_key(transaction->Address.DieID, transaction->Address.PageID)];
+			bucket.insert(bucket.begin(), { transaction, begin() });
+		}
 	}
 
 	std::list<NVM_Transaction_Flash*>::iterator Flash_Transaction_Queue::insert(list<NVM_Transaction_Flash*>::iterator position, NVM_Transaction_Flash* const& transaction)
 	{
 		RequestQueueProbe.EnqueueRequest(transaction);
+		indexed = false;
+		buckets.clear();
 		return list<NVM_Transaction_Flash*>::insert(position, transaction);
 	}
 
 	void Flash_Transaction_Queue::remove(NVM_Transaction_Flash* const& transaction)
 	{
 		RequestQueueProbe.DequeueRequest(transaction);
+		remove_from_index(transaction);
 		return list<NVM_Transaction_Flash*>::remove(transaction);
 	}
 
 	void Flash_Transaction_Queue::remove(std::list<NVM_Transaction_Flash*>::iterator const& itr_pos)
 	{
 		RequestQueueProbe.DequeueRequest(*itr_pos);
+		remove_from_index(*itr_pos);
 		list<NVM_Transaction_Flash*>::erase(itr_pos);
 	}
 
 	void Flash_Transaction_Queue::pop_front()
 	{
 		RequestQueueProbe.DequeueRequest(this->front());
+		remove_from_index(this->front());
 		list<NVM_Transaction_Flash*>::pop_front();
+	}
+
+	std::vector<Flash_Transaction_Queue::Index_entry>* Flash_Transaction_Queue::Find_bucket(flash_die_ID_type die, flash_page_ID_type page)
+	{
+		auto found = buckets.find(bucket_key(die, page));
+		return found == buckets.end() ? nullptr : &found->second;
+	}
+
+	void Flash_Transaction_Queue::remove_from_index(NVM_Transaction_Flash* transaction)
+	{
+		if (!indexed) return;
+		auto found = buckets.find(bucket_key(transaction->Address.DieID, transaction->Address.PageID));
+		if (found != buckets.end()) {
+			for (auto entry = found->second.begin(); entry != found->second.end(); ++entry) {
+				if (entry->Transaction == transaction) {
+					found->second.erase(entry); // empty buckets are kept for reuse
+					return;
+				}
+			}
+		}
+		throw std::logic_error("Flash transaction queue index is out of step: an address changed while queued");
 	}
 
 	void Flash_Transaction_Queue::Report_results_in_XML(std::string name_prefix, Utils::XmlWriter& xmlwriter)
