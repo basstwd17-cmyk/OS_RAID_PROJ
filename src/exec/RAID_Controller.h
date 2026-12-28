@@ -117,6 +117,9 @@ public:
 		LHA_type First_destination_lba = 0;
 		uint64_t Copy_blocks = 0;
 		uint64_t Copy_sectors = 0;
+		uint64_t Initial_hot_valid_pages = 0;
+		uint64_t Initial_cold_valid_pages = 0;
+		uint64_t Initial_total_valid_pages() const { return Initial_hot_valid_pages + Initial_cold_valid_pages; }
 	};
 	const Swans_Migration_Record& Get_migration_record(uint64_t sequence) const {
 		return swans_migration_history.at(sequence);

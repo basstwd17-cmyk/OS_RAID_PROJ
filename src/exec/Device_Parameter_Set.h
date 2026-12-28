@@ -46,6 +46,7 @@ public:
     bool Trace_Read_Initialization_Enabled = false;
     std::string SWANS_TEC_Scope = "FULL_POLICY";
 	std::string End_of_Life_Mode = "OP_RATIO";
+	std::string TEC_Reference_Mode = "INITIAL_OP";
 	double End_of_Life_TEC_Threshold_Percent = 100.0;
 	std::string Unmapped_Read_Policy = "INITIALIZE";
 	std::string Initial_Device_State_File; // Start from this saved state at time zero; empty = new device

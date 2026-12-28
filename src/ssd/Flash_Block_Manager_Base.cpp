@@ -19,7 +19,7 @@ namespace SSD_Components
 					for (unsigned int p = 0; p < plane_no_per_die; ++p)
 						for (unsigned int b = 0; b < block_no_per_plane; ++b)
 							counts.push_back(plane_manager[c][h][d][p].Blocks[b].Erase_count);
-		tec_snapshot = Calculate_TEC(std::move(counts), original_op_block_budget, max_allowed_block_erase_count);
+		tec_snapshot = Calculate_TEC(std::move(counts), original_op_block_budget, max_allowed_block_erase_count, tec_eol_reserve);
 		tec_dirty = false;
 		return tec_snapshot;
 	}
@@ -403,13 +403,26 @@ namespace SSD_Components
         Device_Lifecycle_Monitor::Report_end_of_life(evidence);
     }
 
-	void Flash_Block_Manager_Base::Configure_end_of_life(const std::string& mode, double tec_threshold_percent)
+	void Flash_Block_Manager_Base::Configure_end_of_life(const std::string& mode, double tec_threshold_percent,
+		const std::string& tec_reference_mode)
 	{
 		if (!Uses_op_ratio_threshold(mode) && mode != "TEC" && mode != "GC_NO_SPACE")
 			throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO, TEC, GC_NO_SPACE or OP_RATIO_OR_GC_NO_SPACE");
 		if (Uses_op_ratio_threshold(mode) && (!std::isfinite(end_of_life_threshold)
 			|| end_of_life_threshold < 0 || end_of_life_threshold >= overprovisioning_ratio))
 			throw std::invalid_argument("Invalid OP EOL threshold");
+		uint64_t reserve = 0;
+		if (tec_reference_mode == "EOL_ADJUSTED") {
+			if (!Uses_op_ratio_threshold(mode))
+				throw std::invalid_argument("EOL_ADJUSTED requires an OP-based end-of-life mode");
+			reserve = TEC_eol_reserve(total_block_count, end_of_life_threshold);
+			if (reserve >= original_op_block_budget)
+				throw std::invalid_argument("EOL_ADJUSTED requires a positive wear budget after block rounding");
+		} else if (tec_reference_mode != "INITIAL_OP") {
+			throw std::invalid_argument("Unknown TEC_Reference_Mode");
+		}
+		tec_eol_reserve = reserve;
+		Invalidate_wear_snapshot();
 		if (mode == "TEC") {
 			if (!std::isfinite(tec_threshold_percent) || tec_threshold_percent <= 0 || tec_threshold_percent > 100)
 				throw std::invalid_argument("End_of_Life_TEC_Threshold_Percent must be in (0, 100]");

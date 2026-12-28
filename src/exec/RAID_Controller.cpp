@@ -684,12 +684,16 @@ std::vector<RAID_Policy::MigrationTask> RAID_Controller::Build_migration_tasks(c
     const auto unit = zone_directory.Block_unit_lba();
     for (const auto& op : ops) {
         RAID_Policy::MigrationTask task; task.Op = op;
-        auto plan = [&](uint64_t source, uint64_t destination, std::vector<RAID_Policy::StripeCopyPlan>& copies) {
+        auto plan = [&](uint64_t source, uint64_t destination, std::vector<RAID_Policy::StripeCopyPlan>& copies) -> uint64_t {
+            uint64_t valid_pages = 0;
             for (const auto& stream : zone_directory.Written_block_offsets_by_stream(source)) {
                 for (auto page : stream.second) {
                     const uint64_t offset = uint64_t(page) * unit;
                     const auto count = static_cast<unsigned int>(std::min<uint64_t>(unit, zone_directory.Zone_size_lba() - offset));
-                    for (auto run : zone_directory.Valid_sector_runs(stream.first, source, offset, count)) {
+                    const auto runs = zone_directory.Valid_sector_runs(stream.first, source, offset, count);
+                    // Each (stream, page) occurs once, even when it has several disjoint runs.
+                    if (!runs.empty()) ++valid_pages;
+                    for (auto run : runs) {
                         RAID_Policy::StripeCopyPlan copy;
                         copy.Stream_id = stream.first; copy.Stripe_offset = page; copy.Lba_count = run.second;
                         zone_directory.Resolve_zone_lba(source, offset + run.first, copy.Source_disk_id, copy.Source_lba);
@@ -698,9 +702,11 @@ std::vector<RAID_Policy::MigrationTask> RAID_Controller::Build_migration_tasks(c
                     }
                 }
             }
+            return valid_pages;
         };
-        plan(op.Hot_zone, op.Cold_zone, task.Copies);
-        if (op.Reserve_zone != RAID_Policy::INVALID_ZONE_ID) plan(op.Cold_zone, op.Reserve_zone, task.Cold_copies);
+        task.Initial_hot_valid_pages = plan(op.Hot_zone, op.Cold_zone, task.Copies);
+        if (op.Reserve_zone != RAID_Policy::INVALID_ZONE_ID)
+            task.Initial_cold_valid_pages = plan(op.Cold_zone, op.Reserve_zone, task.Cold_copies);
         if (!task.Copies.empty() && (op.Reserve_zone == RAID_Policy::INVALID_ZONE_ID || !task.Cold_copies.empty())) tasks.push_back(task);
     }
     return tasks;
@@ -999,6 +1005,8 @@ bool RAID_Controller::Start_swans_migrations(const std::vector<RAID_Policy::Migr
 		record.Hot_ssd = task.Op.Hot_ssd;
 		record.Cold_ssd = task.Op.Cold_ssd;
 		record.Copy_blocks = task.Copies.size();
+		record.Initial_hot_valid_pages = task.Initial_hot_valid_pages;
+		record.Initial_cold_valid_pages = task.Initial_cold_valid_pages;
 		std::vector<stream_id_type> seen_streams;
 		for (const RAID_Policy::StripeCopyPlan& copy : task.Copies) {
 			record.Copy_sectors += copy.Lba_count;
@@ -1520,6 +1528,9 @@ void RAID_Controller::Report_results_in_XML(std::string name_prefix, Utils::XmlW
 		xmlwriter.Write_attribute_string("First_Destination_LBA", std::to_string(record.First_destination_lba));
 		xmlwriter.Write_attribute_string("Copy_Blocks", std::to_string(record.Copy_blocks));
 		xmlwriter.Write_attribute_string("Copy_Sectors", std::to_string(record.Copy_sectors));
+		xmlwriter.Write_attribute_string("Initial_Hot_Valid_Pages", std::to_string(record.Initial_hot_valid_pages));
+		xmlwriter.Write_attribute_string("Initial_Cold_Valid_Pages", std::to_string(record.Initial_cold_valid_pages));
+		xmlwriter.Write_attribute_string("Initial_Total_Valid_Pages", std::to_string(record.Initial_total_valid_pages()));
 		xmlwriter.Write_close_tag();
 	}
 

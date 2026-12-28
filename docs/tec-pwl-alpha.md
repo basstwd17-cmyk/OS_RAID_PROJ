@@ -9,9 +9,29 @@
 <SWANS_Migration_Mode>EAGER</SWANS_Migration_Mode>
 ```
 
+## TEC 기준 블록 선택
+
+장치 XML의 `Device_Parameter_Set`에서 `TEC_Reference_Mode`를 선택한다. 각 SSD에서 퇴역한 블록까지 포함해 소거 횟수가 많은 순서로 순위를 매긴다.
+
+| 모드 | 기준 순위 | 3,648블록, 초기 OP 20%, EoL 5% |
+|---|---|---|
+| `INITIAL_OP` (생략 시 기본값) | 초기 OP 블록 수 | 729번째 |
+| `EOL_ADJUSTED` | 초기 OP 블록 수에서 EoL에 남는 OP 블록 수를 뺀 값 | 729 − 182 = 547번째 |
+
+Park 실험에서 EoL에 맞춘 기준을 사용하려면 다음 값을 지정한다.
+
+```xml
+<TEC_Reference_Mode>EOL_ADJUSTED</TEC_Reference_Mode>
+<SWANS_PWL_Alpha>0.25</SWANS_PWL_Alpha>
+```
+
+`EOL_ADJUSTED`는 `OP_RATIO`와 `OP_RATIO_OR_GC_NO_SPACE`에서 사용할 수 있다. OP 기준에 도달하면 최초 종료 SSD의 TEC 마모율이 100%가 된다. `GC_NO_SPACE`로 먼저 종료되면 100% 미만일 수 있다. GC와 수명 종료 조건은 그대로 유지한다.
+
+결과 XML의 `TEC_Reference_Rank`는 내림차순 순위(1부터), `TEC_Reference_Index`는 오름차순 인덱스(0부터)다. 위 예에서 인덱스는 각각 2,919와 3,101이다. `TEC_User_Block_Boundary`는 두 모드 모두 2,919로 유지된다.
+
 ## 판정식
 
-SSD별 마모율은 Ilhoon Shin의 *Tail Erase Count: A Wear Metric for Lifetime-Aware Management in Heterogeneous SSD Clusters*, §III-B 식 (6)·(7)에 따라 구한다. [TEC 계산 코드](../src/ssd/TEC_Wear.h)는 OP 경계 블록의 소거 횟수를 해당 SSD의 P/E 한도로 나눈다. 정책에서는 이 비율을 0에서 1 사이로 표현한다.
+기본 TEC는 Ilhoon Shin의 *Tail Erase Count: A Wear Metric for Lifetime-Aware Management in Heterogeneous SSD Clusters*, §III-B 식 (6)·(7)을 따른다. [TEC 계산 코드](../src/ssd/TEC_Wear.h)는 선택한 기준 블록의 소거 횟수를 해당 SSD의 P/E 한도로 나눈다. 정책에서는 이 비율을 0에서 1 사이로 표현한다.
 
 평균 마모율을 m, 가장 많이 마모된 SSD의 마모율을 h라고 두면 [동적 임계값](../src/policy/wear_metric.h)은 **T = m + α × (1 − m)** 이다. 이 식은 [PWL 논문 §III-A](https://past.date-conference.com/proceedings-archive/2015/pdf/0702.pdf#page=3)의 블록 임계값을 SSD별 TEC에 적용한 것이다. α는 평균부터 수명 한도까지 남은 구간에서 허용하는 비율이다.
 

@@ -134,7 +134,8 @@ namespace SSD_Components
 		bool Meets_end_of_life_condition() const;
         void Report_gc_space_exhaustion(const NVM::FlashMemory::Physical_Page_Address&,
             uint64_t required_free_blocks, uint64_t pending_writes);
-		void Configure_end_of_life(const std::string& mode, double tec_threshold_percent);
+		void Configure_end_of_life(const std::string& mode, double tec_threshold_percent,
+			const std::string& tec_reference_mode = "INITIAL_OP");
 		uint64_t Get_bad_block_count() const { return bad_block_count; }
 		uint64_t Get_initial_op_block_budget() const { return original_op_block_budget; }
 		double Get_end_of_life_threshold() const { return end_of_life_threshold; }
@@ -144,6 +145,7 @@ namespace SSD_Components
 	protected:
 		mutable bool tec_dirty = true;
 		mutable TECWearSnapshot tec_snapshot;
+		uint64_t tec_eol_reserve = 0;
 		PlaneBookKeepingType ****plane_manager;//Keeps track of plane block usage information
 		GC_and_WL_Unit_Base *gc_and_wl_unit;
 		unsigned int max_allowed_block_erase_count;
