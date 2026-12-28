@@ -29,14 +29,14 @@ void RAID_Device::Configure_telemetry_output(const std::string& prefix)
         };
         migration_events.open(prefix + ".migrations.csv", std::ios::out | std::ios::trunc);
         if (!migration_events) throw std::runtime_error("Cannot open migration event output");
-        migration_events << "sample,event,time_ns,time_s,migration_sequence,status,execution_mode,forced_drain,force_reason,force_time_s,start_time_s,end_time_s,elapsed_s,duration_s,previous_migration_sequence,seconds_since_previous_start,seconds_since_previous_end,previous_migration_duration_s,source_ssd,destination_ssd,source_zone,destination_zone,reserve_zone,space_mode,reverse_source_ssd,reverse_destination_ssd,reverse_source_zone,reverse_destination_zone,ssd_id,host_write_bytes_attributed,host_write_units,completed_nand_programmed_bytes,completed_nand_page_programs,completed_nand_block_erases,block_erase_min,block_erase_max,block_erase_mean,block_erase_sd,erase_limit,mean_erase_wear_percent,max_erase_wear_percent,tec_valid,tec,tec_wear_percent,bad_blocks,bad_block_wear_percent,remaining_op_ratio\n";
+        migration_events << "sample,event,time_ns,time_s,migration_sequence,status,execution_mode,forced_drain,force_reason,force_time_s,start_time_s,end_time_s,elapsed_s,duration_s,previous_migration_sequence,seconds_since_previous_start,seconds_since_previous_end,previous_migration_duration_s,source_ssd,destination_ssd,source_zone,destination_zone,reserve_zone,space_mode,reverse_source_ssd,reverse_destination_ssd,reverse_source_zone,reverse_destination_zone,ssd_id,host_write_bytes_attributed,host_write_units,completed_nand_programmed_bytes,completed_nand_page_programs,completed_nand_block_erases,block_erase_min,block_erase_max,block_erase_mean,block_erase_sd,erase_limit,mean_erase_wear_percent,max_erase_wear_percent,tec_valid,tec,tec_wear_percent,bad_blocks,bad_block_wear_percent,remaining_op_ratio,tec_reference_mode,tec_reference_rank,tec_reference_index,initial_hot_valid_pages,initial_cold_valid_pages,initial_total_valid_pages\n";
         migration_events << std::setprecision(17);
     }
     if (!telemetry_enabled) return;
     telemetry_path = prefix + ".telemetry.csv";
     telemetry.open(telemetry_path, std::ios::out | std::ios::trunc);
     if (!telemetry) throw std::runtime_error("Cannot open telemetry output: " + telemetry_path);
-    telemetry << "sample,event,time_ns,migration_sequence,state,mu,completed_host_requests,completed_host_write_requests,completed_host_write_bytes,queue_requests,queue_request_bytes,copy_buffer_logical_bytes,blocked_requests,migrations,redirects,ssd_id,host_bytes_attributed,completed_nand_page_programs,completed_nand_block_erases,bad_blocks,completed_nand_programmed_bytes,tec_valid,tec,erase_limit,wear_percent,user_block_boundary,remaining_op_ratio,mu_unit\n";
+    telemetry << "sample,event,time_ns,migration_sequence,state,mu,completed_host_requests,completed_host_write_requests,completed_host_write_bytes,queue_requests,queue_request_bytes,copy_buffer_logical_bytes,blocked_requests,migrations,redirects,ssd_id,host_bytes_attributed,completed_nand_page_programs,completed_nand_block_erases,bad_blocks,completed_nand_programmed_bytes,tec_valid,tec,erase_limit,wear_percent,user_block_boundary,remaining_op_ratio,mu_unit,tec_reference_mode,tec_reference_rank,tec_reference_index\n";
     telemetry << std::setprecision(17);
 }
 
@@ -156,7 +156,10 @@ void RAID_Device::Emit_migration_event(const std::string& event, uint64_t migrat
         if (o.Wear.Valid) migration_events << o.Wear.Wear_percent;
         migration_events << ',' << o.Bad_blocks << ',';
         if (std::isfinite(o.Bad_block_wear_percent)) migration_events << o.Bad_block_wear_percent;
-        migration_events << ',' << o.Remaining_op_ratio << '\n';
+        migration_events << ',' << o.Remaining_op_ratio << ',' << ssd_configs[i].TEC_Reference_Mode
+            << ',' << o.Wear.Reference_rank << ',' << o.Wear.Reference_index
+            << ',' << record.Initial_hot_valid_pages << ',' << record.Initial_cold_valid_pages
+            << ',' << record.Initial_total_valid_pages() << '\n';
     }
     migration_events.flush();
 }
@@ -178,7 +181,8 @@ void RAID_Device::Emit_snapshot(const std::string& event, uint64_t migration, co
             << ',' << o.Bad_blocks << ',' << bytes
             << ',' << o.Wear.Valid << ',' << o.Wear.Tail_erase_count << ',' << o.Wear.Erase_limit
             << ',' << o.Wear.Wear_percent << ',' << o.Wear.User_blocks << ',' << o.Remaining_op_ratio
-            << ',' << (ssd_configs[0].SWANS_Wear_Metric == "TEC" ? "percent_points" : "write_units") << '\n';
+            << ',' << (ssd_configs[0].SWANS_Wear_Metric == "TEC" ? "percent_points" : "write_units")
+            << ',' << ssd_configs[i].TEC_Reference_Mode << ',' << o.Wear.Reference_rank << ',' << o.Wear.Reference_index << '\n';
     }
     telemetry.flush();
 }
@@ -227,6 +231,9 @@ void RAID_Device::Write_snapshot_XML(const std::string& tag, const Snapshot& s, 
         w.Write_attribute_string("Erase_Limit", std::to_string(o.Wear.Erase_limit));
         w.Write_attribute_string("Wear_Percent", std::to_string(o.Wear.Wear_percent));
         w.Write_attribute_string("TEC_User_Block_Boundary", std::to_string(o.Wear.User_blocks));
+        w.Write_attribute_string("TEC_Reference_Mode", ssd_configs[i].TEC_Reference_Mode);
+        w.Write_attribute_string("TEC_Reference_Rank", std::to_string(o.Wear.Reference_rank));
+        w.Write_attribute_string("TEC_Reference_Index", std::to_string(o.Wear.Reference_index));
         w.Write_attribute_string("Logical_Capacity_In_Blocks", std::to_string(logical_blocks_per_ssd));
         w.Write_attribute_string("TEC_Boundary_Minus_Logical_Blocks", std::to_string(o.Wear.User_blocks - logical_blocks_per_ssd));
         w.Write_attribute_string("Remaining_OP_Ratio", std::to_string(o.Remaining_op_ratio));

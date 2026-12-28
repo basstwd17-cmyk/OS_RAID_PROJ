@@ -309,6 +309,7 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
     xmlwriter.Write_attribute_string("Trace_Read_Initialization_Enabled", Trace_Read_Initialization_Enabled ? "true" : "false");
     xmlwriter.Write_attribute_string("SWANS_TEC_Scope", SWANS_TEC_Scope);
 	xmlwriter.Write_attribute_string("End_of_Life_Mode", End_of_Life_Mode);
+	xmlwriter.Write_attribute_string("TEC_Reference_Mode", TEC_Reference_Mode);
 	xmlwriter.Write_attribute_string("Unmapped_Read_Policy", Unmapped_Read_Policy);
 	xmlwriter.Write_attribute_string("Initial_Device_State_File", Initial_Device_State_File);
 	xmlwriter.Write_attribute_string("Final_Device_State_File", Final_Device_State_File);
@@ -501,6 +502,7 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 	{
 		std::set<std::string> reserve_option_names;
 		bool pwl_alpha_seen = false;
+		bool tec_reference_seen = false;
 		for (auto param = node->first_node(); param; param = param->next_sibling()) {
 			if (strcmp(param->name(), "Seed") == 0) {
 				std::string val = param->value();
@@ -699,6 +701,12 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 				(param->name()[0] == 'I' ? Initial_Device_State_File : Final_Device_State_File) = path;
 			} else if (strcmp(param->name(), "End_of_Life_Mode") == 0) {
 				End_of_Life_Mode = param->value();
+			} else if (strcmp(param->name(), "TEC_Reference_Mode") == 0) {
+				if (tec_reference_seen) throw std::invalid_argument("Specify TEC_Reference_Mode only once");
+				tec_reference_seen = true;
+				TEC_Reference_Mode = param->value();
+				if (TEC_Reference_Mode != "INITIAL_OP" && TEC_Reference_Mode != "EOL_ADJUSTED")
+					throw std::invalid_argument("TEC_Reference_Mode must be INITIAL_OP or EOL_ADJUSTED");
 			} else if (strcmp(param->name(), "Unmapped_Read_Policy") == 0) {
 				Unmapped_Read_Policy = param->value();
 				std::transform(Unmapped_Read_Policy.begin(), Unmapped_Read_Policy.end(), Unmapped_Read_Policy.begin(), ::toupper);
@@ -903,6 +911,8 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 		}
         if (!SSD_Components::Uses_op_ratio_threshold(End_of_Life_Mode) && End_of_Life_Mode != "TEC" && End_of_Life_Mode != "GC_NO_SPACE")
             throw std::invalid_argument("End_of_Life_Mode must be OP_RATIO, TEC, GC_NO_SPACE or OP_RATIO_OR_GC_NO_SPACE");
+		if (TEC_Reference_Mode == "EOL_ADJUSTED" && !SSD_Components::Uses_op_ratio_threshold(End_of_Life_Mode))
+			throw std::invalid_argument("EOL_ADJUSTED requires OP_RATIO or OP_RATIO_OR_GC_NO_SPACE");
 		if (SSD_Components::Uses_op_ratio_threshold(End_of_Life_Mode) && (!std::isfinite(End_of_Life_Threshold) || End_of_Life_Threshold < 0.0 || End_of_Life_Threshold >= Overprovisioning_Ratio)) {
 			PRINT_ERROR("End_of_Life_Threshold must be non-negative and smaller than Overprovisioning_Ratio")
 		}

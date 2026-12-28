@@ -43,6 +43,7 @@ You can specify your preferred SSD configuration in the XML format. If the SSD c
     - **Bad_Block_Retirement_Enabled:** when true, a block that reaches `Block_PE_Cycles_Limit` is permanently retired and is not returned to the free-block pool.
     - **End_of_Life_Mode:** The default `OP_RATIO_OR_GC_NO_SPACE` stops on the first SSD to cross the remaining OP threshold or run out of reclaimable space with a blocked write. The result records `OP_RATIO` or `GC_NO_SPACE` in `EOL_Reason`. The `OP_RATIO`, `GC_NO_SPACE` and `TEC` modes are also supported. The RAID controller can still report confirmed allocation failure after finite input drains in a legacy mode.
     - **End_of_Life_Threshold:** the remaining OP ratio at or below which the SSD reaches EOL. It must be non-negative and smaller than `Overprovisioning_Ratio`.
+    - **TEC_Reference_Mode** selects the rank among all blocks in descending erase-count order, including retired blocks. `INITIAL_OP` (default) uses the initial OP block budget. `EOL_ADJUSTED` subtracts the largest remaining block count that satisfies the OP EOL threshold. It requires `OP_RATIO` or `OP_RATIO_OR_GC_NO_SPACE` and a positive block budget after rounding. This option changes the wear metric only. Snapshot XML, telemetry and migration CSVs report the mode, one-based descending rank and zero-based ascending index separately from the user block boundary. See [TEC reference selection](tec-pwl-alpha.md).
     - **Final_Device_State_File:** path of a state file to write after the run has finished and all host I/O, GC and migrations have drained. Empty (default) = off. It needs one `IO_Scenario`, `PAGE_LEVEL` mapping and `Device_Level_Data_Caching_Mode=TURNED_OFF`. An existing file is never overwritten, and a run that stops at EOL writes no file.
     - **Initial_Device_State_File:** path of a state file to start from. Empty (default) = new device. The configured workload then starts at simulation time 0.
       - Kept: mapping tables, valid/invalid pages, free-block order, erase counts, bad blocks, SWANS zone placement, valid data and popularity, and the cumulative writes used by the `WRITE_BYTES` wear metric.
@@ -191,6 +192,20 @@ The output parameters in the SSDDevice category contain values for:
 3. Statistics for each queue in the SSD's internal flash Transaction Scheduling Unit (TSU): In the TSU exists a User_Read_TR_Queue, a User_Write_TR_Queue, a Mapping_Read_TR_Queue, a Mapping_Write_TR_Queue, a GC_Read_TR_Queue, a GC_Write_TR_queue, a GC_Erase_TR_Queue for each combination of channel and package.
 4. For each package: the fraction of time in the exclusive memory command execution, exclusive data transfer, overlapped memory command execution and data transfer, and idle mode.
 
+
+### Migration start page counts
+
+Each `SWANS_Migration_Record_*` in the result XML includes the following snapshot taken before Eager or Lazy execution.
+
+| XML field | Pages in the initial copy plan |
+| --- | --- |
+| `Initial_Hot_Valid_Pages` | Hot source pages to move to the destination |
+| `Initial_Cold_Valid_Pages` | Cold source pages to move to the reserve zone, zero for an empty destination |
+| `Initial_Total_Valid_Pages` | Sum of both sources |
+
+Within each source, a logical page is counted once per stream and page offset if any sector is valid. Several disjoint runs in one page still count as one page. `Copy_Blocks` continues to count hot copy runs. Later writes, forced drains and EoL aborts do not change the initial snapshot.
+
+The same fields appear in lowercase in `*.migrations.csv` on each SSD row. For one observation per migration, select `event=migration_start` and `ssd_id=0` within each run.
 
 ## References
 [1] A. Tavakkol et al., "MQSim: A Framework for Enabling Realistic Studies of Modern Multi-Queue SSD Devices," FAST, pp. 49 - 66, 2018.

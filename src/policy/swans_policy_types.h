@@ -61,6 +61,8 @@ struct MigrationTask
 	MigrationOp Op;
 	std::vector<StripeCopyPlan> Copies;
 	std::vector<StripeCopyPlan> Cold_copies; // first stage of a reserve-assisted exchange
+	uint64_t Initial_hot_valid_pages = 0;
+	uint64_t Initial_cold_valid_pages = 0;
 };
 
 struct MigrationLimits {
