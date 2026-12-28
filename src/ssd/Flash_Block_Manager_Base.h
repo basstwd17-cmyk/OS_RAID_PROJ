@@ -13,6 +13,8 @@
 #include "GC_and_WL_Unit_Base.h"
 #include "../nvm_chip/flash_memory/FlashTypes.h"
 
+namespace Utils { class State_Archive; }
+
 namespace SSD_Components
 {
 #define All_VALID_PAGE 0x0000000000000000ULL
@@ -128,6 +130,8 @@ namespace SSD_Components
 		void Invalidate_wear_snapshot() { tec_dirty = true; }
         bool Uses_gc_space_eol() const { return Uses_gc_exhaustion_check(end_of_life_mode); }
         bool Has_pending_flash_operations() const;
+		void Archive_state(Utils::State_Archive& archive); // Device_State.cpp
+		bool Meets_end_of_life_condition() const;
         void Report_gc_space_exhaustion(const NVM::FlashMemory::Physical_Page_Address&,
             uint64_t required_free_blocks, uint64_t pending_writes);
 		void Configure_end_of_life(const std::string& mode, double tec_threshold_percent);

@@ -43,6 +43,13 @@ You can specify your preferred SSD configuration in the XML format. If the SSD c
     - **Bad_Block_Retirement_Enabled:** when true, a block that reaches `Block_PE_Cycles_Limit` is permanently retired and is not returned to the free-block pool.
     - **End_of_Life_Mode:** The default `OP_RATIO_OR_GC_NO_SPACE` stops on the first SSD to cross the remaining OP threshold or run out of reclaimable space with a blocked write. The result records `OP_RATIO` or `GC_NO_SPACE` in `EOL_Reason`. The `OP_RATIO`, `GC_NO_SPACE` and `TEC` modes are also supported. The RAID controller can still report confirmed allocation failure after finite input drains in a legacy mode.
     - **End_of_Life_Threshold:** the remaining OP ratio at or below which the SSD reaches EOL. It must be non-negative and smaller than `Overprovisioning_Ratio`.
+    - **Final_Device_State_File:** path of a state file to write after the run has finished and all host I/O, GC and migrations have drained. Empty (default) = off. It needs one `IO_Scenario`, `PAGE_LEVEL` mapping and `Device_Level_Data_Caching_Mode=TURNED_OFF`. An existing file is never overwritten, and a run that stops at EOL writes no file.
+    - **Initial_Device_State_File:** path of a state file to start from. Empty (default) = new device. The configured workload then starts at simulation time 0.
+      - Kept: mapping tables, valid/invalid pages, free-block order, erase counts, bad blocks, SWANS zone placement, valid data and popularity, and the cumulative writes used by the `WRITE_BYTES` wear metric.
+      - Reset to zero: clock, SWANS epoch and policy state, and all host I/O, NAND, GC and migration statistics. Wear values (erase counts, bad blocks, TEC, remaining OP) continue from the saved state.
+      - SSD/flash geometry, OP ratio, P/E limit, stripe/zone size, mapping mode and per-flow resources must equal those of the saved run; a difference stops the run and names the parameter. Workload, latencies, GC thresholds, EOL conditions and SWANS policy thresholds may differ. `SWANS_Enabled=false` can use a SWANS state only if no zone has moved.
+      - `Enabled_Preconditioning`, `Trace_Read_Initialization_Enabled` and `Trace_Read_Before_Write_Initialization` must be false.
+      - The result XML adds `RAIDDevice.InitialDeviceState` (source run, checksum, initial wear) and the telemetry starts with an `initial` event. See [the proj_2 example](../examples/proj2-initial-state/run.sh).
 23. **GC_Exect_Threshold:** the threshold for starting Garbage Collection (GC). When the ratio of the free physical pages for a plane drops below this threshold, GC execution begins. Range = {all positive double precision values}.
 24. **GC_Block_Selection_Policy:** the GC block selection policy. Range {GREEDY, RGA *(described in [4] and [5])*, RANDOM *(described in [4])*, RANDOM_P *(described in [4])*, RANDOM_PP *(described in [4])*, FIFO *(described in [6])*}.
 25. **Use_Copyback_for_GC:** used in GC_and_WL_Unit_Page_Level to determine block_manager→Is_page_valid gc_write transaction
@@ -116,6 +123,7 @@ The following parameters are used to define a trace-based workload:
 7. **Initial_Occupancy_Percentage:** the percentage of the storage space (i.e., logical pages) that is filled during preconditioning. Range = {all integer values in the range 1 to 100}.
 8. **File_Path:** the relative/absolute path to the input trace file.
 9. **Percentage_To_Be_Executed:** the percentage of requests in the input trace file that should be executed. Range = {all integer values in the range 1 to 100}.
+    - **Out_Of_Range_Policy:** handling of a trace request that does not fit entirely in the flow's logical address range. `ERROR` (default) stops the run; `SKIP` drops the whole request and keeps the arrival times of the others. Addresses are never folded. With `SKIP`, percentages and replay counts apply to the kept requests, and the results report kept and skipped counts. Range = {ERROR, SKIP}.
 10. **Relay_Count:** a positive value repeats the trace exactly that many times. A value of zero repeats the full trace until the first SSD reaches EOL; `Percentage_To_Be_Executed` is ignored in this mode. Negative values are invalid.
 11. **Time_Unit:** the unit of arrival times in the input trace file. Range = {PICOSECOND, NANOSECOND, MICROSECOND}
 

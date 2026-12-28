@@ -6,6 +6,8 @@
 #include <vector>
 #include "swans_policy_types.h"
 
+namespace Utils { class State_Archive; }
+
 namespace RAID_Policy {
 
 struct ZoneResolveResult
@@ -91,6 +93,8 @@ public:
 	void Complete_migration(uint64_t hot_zone, uint64_t cold_zone,
 		const std::map<stream_id_type, std::vector<bool>>& dirty_blocks_by_stream);
 	void Reset_logical_zone(uint64_t logical_zone);
+	void Archive_state(Utils::State_Archive& archive); // Device_State.cpp
+	bool Has_home_placement() const;
 
 private:
 	struct ZoneEntry {

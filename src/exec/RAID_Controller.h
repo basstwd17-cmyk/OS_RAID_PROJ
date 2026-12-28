@@ -14,7 +14,7 @@
 #include "../ssd/User_Request.h"
 
 class SSD_Device;
-namespace Utils { class XmlWriter; }
+namespace Utils { class XmlWriter; class State_Archive; }
 
 struct RAID_Sub_Request
 {
@@ -122,6 +122,11 @@ public:
 		return swans_migration_history.at(sequence);
 	}
 	bool Lazy_migration_enabled() const { return migration_executor.On_demand(); }
+	// Device state files (Device_State.cpp)
+	bool Is_quiescent() const;
+	bool Has_home_zone_placement() const { return !swans_enabled || zone_directory.Has_home_placement(); }
+	const std::string& Zone_popularity_mode() const { return zone_directory.Popularity_mode(); }
+	void Archive_state(Utils::State_Archive& archive);
 
 private:
 	struct Inflight_Entry

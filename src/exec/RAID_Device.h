@@ -33,6 +33,11 @@ public:
 	void Initialize_io_streams(const std::vector<Host_Components::IO_Flow_Base*>& io_flows,
 		Host_Components::SATA_HBA* sata_hba) override;
     void Prepare_trace_data(const std::vector<Host_Components::IO_Flow_Base*>& flows);
+	// Device state files (Device_State.cpp): a later run can start at time zero from
+	// the NAND, mapping and SWANS zone state that this run leaves behind.
+	void Load_initial_state(const std::vector<IO_Flow_Parameter_Set*>& flows);
+	void Check_final_state_request(const std::vector<IO_Flow_Parameter_Set*>& flows) const;
+	void Save_final_state(const std::vector<IO_Flow_Parameter_Set*>& flows);
 	void Start_simulation();
 	void Configure_trace_prefill(const std::vector<Host_Components::IO_Flow_Base*>& flows);
 	void Configure_telemetry_output(const std::string& prefix);
@@ -63,6 +68,13 @@ private:
 		RAID_Controller::Observation Host{};
 		std::vector<SSD_Observation> SSDs;
 	};
+	using State_Properties = std::vector<std::pair<std::string, std::string>>;
+	State_Properties State_layout(const std::vector<IO_Flow_Parameter_Set*>& flows) const;
+	void Archive_devices(Utils::State_Archive& archive);
+	void Report_initial_state(const std::string& name, Utils::XmlWriter& writer) const;
+	bool initial_state_loaded = false;
+	State_Properties initial_state_info;
+	Snapshot initial_state_snapshot;
 	double logical_blocks_per_ssd = 0;
 	bool telemetry_enabled = false, eol_captured = false;
 	sim_time_type telemetry_period = 0, next_telemetry_time = 0;

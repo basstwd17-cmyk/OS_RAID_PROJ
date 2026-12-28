@@ -48,6 +48,8 @@ public:
 	std::string End_of_Life_Mode = "OP_RATIO";
 	double End_of_Life_TEC_Threshold_Percent = 100.0;
 	std::string Unmapped_Read_Policy = "INITIALIZE";
+	std::string Initial_Device_State_File; // Start from this saved state at time zero; empty = new device
+	std::string Final_Device_State_File; // Save the state at the end of the run; empty = off
 	double GC_Exec_Threshold;//The threshold for the ratio of free pages that used to trigger GC
 	SSD_Components::GC_Block_Selection_Policy_Type GC_Block_Selection_Policy;
 	bool Use_Copyback_for_GC;

@@ -265,6 +265,10 @@ int main(int argc, char* argv[])
 	if (!swans_config_file_path.empty()) Read_swans_configuration(swans_config_file_path, exec_params->SSD_Device_Configuration);
 	std::vector<std::vector<IO_Flow_Parameter_Set*>*>* io_scenarios = read_workload_definitions(workload_defs_file_path);
 
+	const std::string& final_state_file = exec_params->SSD_Device_Configuration.Final_Device_State_File;
+	if (!final_state_file.empty() && io_scenarios->size() != 1)
+		throw std::invalid_argument("Final_Device_State_File requires exactly one IO_Scenario");
+
 	int cntr = 1;
 	for (auto io_scen = io_scenarios->begin(); io_scen != io_scenarios->end(); io_scen++, cntr++) {
 		time_t start_time = time(0);
@@ -309,6 +313,10 @@ int main(int argc, char* argv[])
 			if (exec_params->Host_Configuration.Trace_Read_Before_Write_Initialization)
 				raid_device->Configure_trace_prefill(host.Get_io_flows());
             raid_device->Prepare_trace_data(host.Get_io_flows());
+			if (!final_state_file.empty())
+				raid_device->Check_final_state_request(exec_params->Host_Configuration.IO_Flow_Definitions);
+			if (!exec_params->SSD_Device_Configuration.Initial_Device_State_File.empty())
+				raid_device->Load_initial_state(exec_params->Host_Configuration.IO_Flow_Definitions);
 
 			Simulator->Start_simulation(); // 시뮬레이션 시작
 
@@ -323,6 +331,8 @@ int main(int argc, char* argv[])
 			
 			// Write results for this scenario
 			collect_results(*raid_device, host, (workload_defs_file_path.substr(0, workload_defs_file_path.find_last_of(".")) + "_scenario_" + std::to_string(cntr) + ".xml").c_str());
+			if (!final_state_file.empty())
+				raid_device->Save_final_state(exec_params->Host_Configuration.IO_Flow_Definitions);
 		}
 
 		delete raid_device;

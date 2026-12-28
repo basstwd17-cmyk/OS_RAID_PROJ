@@ -173,6 +173,16 @@ Use `Relay_Count=1` for a single pass. Use `Relay_Count=0` to replay a write-bea
 
 On Linux, use `./MQSim` with the same arguments. Create `workload_trace.xml` first; it is not bundled. Give each run a separate workload path/directory to avoid overwriting reports.
 
+### Start from the state left by another trace
+
+`Final_Device_State_File` saves the array state at the end of a run, and `Initial_Device_State_File` starts another run from it at simulation time 0. Mapping, wear and SWANS zones are kept; time and I/O statistics start from zero. [examples/proj2-initial-state](examples/proj2-initial-state) does this for proj_2 (OP 10%, GC threshold 5%, out-of-range requests skipped, never folded). Set the workload in its `work.xml`, then on Linux/WSL:
+
+```bash
+PROJ2_TRACE=/path/to/proj_2.trace examples/proj2-initial-state/run.sh
+```
+
+The proj_2 warm-up runs only the first time. See the [parameter reference](docs/configuration-reference.md) for what is kept and which settings must match.
+
 ## Key settings
 
 The root `ssdconfig.xml` is an experiment configuration, not a calibrated commercial SSD model.

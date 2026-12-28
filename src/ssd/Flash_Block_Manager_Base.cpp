@@ -419,16 +419,20 @@ namespace SSD_Components
 		end_of_life_tec_threshold_percent = tec_threshold_percent;
 	}
 
-	void Flash_Block_Manager_Base::Check_end_of_life()
+	bool Flash_Block_Manager_Base::Meets_end_of_life_condition() const
 	{
-		const double remaining_op_ratio = Get_current_op_ratio();
-		bool reached = Uses_op_ratio_threshold(end_of_life_mode) && remaining_op_ratio <= end_of_life_threshold;
 		if (end_of_life_mode == "TEC") {
 			const auto& wear = Get_wear_snapshot();
 			if (!wear.Valid) throw std::runtime_error(wear.Error);
-			reached = wear.Wear_percent >= end_of_life_tec_threshold_percent;
+			return wear.Wear_percent >= end_of_life_tec_threshold_percent;
 		}
-		if (!eol_reached && reached) {
+		return Uses_op_ratio_threshold(end_of_life_mode) && Get_current_op_ratio() <= end_of_life_threshold;
+	}
+
+	void Flash_Block_Manager_Base::Check_end_of_life()
+	{
+		const double remaining_op_ratio = Get_current_op_ratio();
+		if (!eol_reached && Meets_end_of_life_condition()) {
 			eol_reached = true;
 			Device_Lifecycle_Monitor::Report_end_of_life(device_id, Simulator->Time(), bad_block_count,
 				total_block_count, Get_remaining_usable_block_count(), remaining_op_ratio,

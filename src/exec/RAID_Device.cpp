@@ -413,6 +413,7 @@ void RAID_Device::Report_results_in_XML(std::string name_prefix, Utils::XmlWrite
 	std::string tmp = name_prefix.empty() ? ID() : name_prefix + ".RAIDDevice";
 	xmlwriter.Write_open_tag(tmp);
 	if (trace_prefill_enabled) Report_trace_prefill(tmp, xmlwriter);
+	if (initial_state_loaded) Report_initial_state(tmp, xmlwriter);
 	Snapshot final_snapshot = eol_captured ? eol_snapshot : Capture_snapshot(Simulator->Time(), true);
 	if (telemetry_enabled) Emit_snapshot("final", 0, final_snapshot);
 	telemetry.flush();

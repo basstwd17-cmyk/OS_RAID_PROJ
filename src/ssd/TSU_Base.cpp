@@ -77,6 +77,8 @@ namespace SSD_Components
 		flash_die_ID_type dieID = sourceQueue1->front()->Address.DieID;
 		flash_page_ID_type pageID = sourceQueue1->front()->Address.PageID;
 		unsigned int planeVector = 0;
+		// Once every plane has a transaction, nothing further in the queue can match.
+		const unsigned int all_planes = plane_no_per_die >= 32 ? ~0U : (1U << plane_no_per_die) - 1;
 		static int issueCntr = 0;
 		
 		for (unsigned int i = 0; i < die_no_per_chip; i++)
@@ -84,43 +86,40 @@ namespace SSD_Components
 			transaction_dispatch_slots.clear();
 			planeVector = 0;
 
-			for (Flash_Transaction_Queue::iterator it = sourceQueue1->begin(); it != sourceQueue1->end();)
-			{
-				if (transaction_is_ready(*it) && (*it)->Address.DieID == dieID && !(planeVector & 1 << (*it)->Address.PlaneID))
-				{
-					//Check for identical pages when running multiplane command
-					if (planeVector == 0 || (*it)->Address.PageID == pageID)
-					{
-						(*it)->SuspendRequired = suspensionRequired;
-						planeVector |= 1 << (*it)->Address.PlaneID;
-						transaction_dispatch_slots.push_back(*it);
-						DEBUG(issueCntr++ << ": " << Simulator->Time() <<" Issueing Transaction - Type:" << TRTOSTR((*it)) << ", PPA:" << (*it)->PPA << ", LPA:" << (*it)->LPA << ", Channel: " << (*it)->Address.ChannelID << ", Chip: " << (*it)->Address.ChipID);
-						sourceQueue1->remove(it++);
-						continue;
-					}
-				}
-				it++;
-			}
-
-			if (sourceQueue2 != NULL && transaction_dispatch_slots.size() < plane_no_per_die)
-			{
-				for (Flash_Transaction_Queue::iterator it = sourceQueue2->begin(); it != sourceQueue2->end();)
-				{
-					if (transaction_is_ready(*it) && (*it)->Address.DieID == dieID && !(planeVector & 1 << (*it)->Address.PlaneID))
-					{
-						//Check for identical pages when running multiplane command
-						if (planeVector == 0 || (*it)->Address.PageID == pageID)
-						{
-							(*it)->SuspendRequired = suspensionRequired;
-							planeVector |= 1 << (*it)->Address.PlaneID;
-							transaction_dispatch_slots.push_back(*it);
-							DEBUG(issueCntr++ << ": " << Simulator->Time() << " Issueing Transaction - Type:" << TRTOSTR((*it)) << ", PPA:" << (*it)->PPA << ", LPA:" << (*it)->LPA << ", Channel: " << (*it)->Address.ChannelID << ", Chip: " << (*it)->Address.ChipID);
-							sourceQueue2->remove(it++);
-							continue;
+			auto dispatch = [&](Flash_Transaction_Queue* queue, Flash_Transaction_Queue::iterator it) {
+				(*it)->SuspendRequired = suspensionRequired;
+				planeVector |= 1 << (*it)->Address.PlaneID;
+				transaction_dispatch_slots.push_back(*it);
+				DEBUG(issueCntr++ << ": " << Simulator->Time() <<" Issueing Transaction - Type:" << TRTOSTR((*it)) << ", PPA:" << (*it)->PPA << ", LPA:" << (*it)->LPA << ", Channel: " << (*it)->Address.ChannelID << ", Chip: " << (*it)->Address.ChipID);
+				queue->remove(it);
+			};
+			auto select_from = [&](Flash_Transaction_Queue* queue) {
+				Flash_Transaction_Queue::iterator it = queue->begin();
+				while (it != queue->end() && planeVector != all_planes) {
+					// The first transaction may have any page number; the others must match pageID.
+					if (planeVector != 0 && queue->Is_indexed()) {
+						auto bucket = queue->Find_bucket(dieID, pageID);
+						for (size_t i = 0; bucket != nullptr && i < bucket->size() && planeVector != all_planes;) {
+							NVM_Transaction_Flash* candidate = (*bucket)[i].Transaction;
+							if (!(planeVector & 1 << candidate->Address.PlaneID) && transaction_is_ready(candidate)) {
+								dispatch(queue, (*bucket)[i].Position); // removes entry i
+							} else {
+								i++;
+							}
 						}
+						return;
 					}
-					it++;
+					Flash_Transaction_Queue::iterator current = it++;
+					if ((*current)->Address.DieID == dieID && !(planeVector & 1 << (*current)->Address.PlaneID)
+						&& (planeVector == 0 || (*current)->Address.PageID == pageID) && transaction_is_ready(*current)) {
+						dispatch(queue, current);
+					}
 				}
+			};
+
+			select_from(sourceQueue1);
+			if (sourceQueue2 != NULL && transaction_dispatch_slots.size() < plane_no_per_die) {
+				select_from(sourceQueue2);
 			}
 
 			if (transaction_dispatch_slots.size() > 0)

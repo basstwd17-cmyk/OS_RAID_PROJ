@@ -30,9 +30,12 @@ TraceRecord Parse_trace_record(const std::string& text, const std::string& file,
         throw std::invalid_argument("Trace format error: "+file+":"+std::to_string(line)+": "+e.what());
     }
 }
+bool Trace_address_in_range(const TraceRecord& r,LHA_type first,LHA_type last) {
+    return last>=first && r.Sectors && r.Lba<=last-first && uint64_t(r.Sectors-1)<=last-first-r.Lba;
+}
 LHA_type Validate_trace_address(const TraceRecord& r,LHA_type first,LHA_type last,const std::string& file,uint64_t line) {
     // Trace addresses are relative to their flow. Never silently fold them.
-    if (last<first || !r.Sectors || r.Lba>last-first || uint64_t(r.Sectors-1)>last-first-r.Lba) {
+    if (!Trace_address_in_range(r,first,last)) {
         throw std::out_of_range("Trace address out of range: "+file+":"+std::to_string(line)
             +" start="+std::to_string(r.Lba)+" sectors="+std::to_string(r.Sectors)
             +" flow_relative_max="+std::to_string(last>=first?last-first:0)
@@ -40,24 +43,32 @@ LHA_type Validate_trace_address(const TraceRecord& r,LHA_type first,LHA_type las
     }
     return first+r.Lba;
 }
-TraceAnalysis Analyze_trace(const std::string& file,LHA_type first,LHA_type last,unsigned int spp,bool initialize,unsigned int percentage) {
+TraceAnalysis Analyze_trace(const std::string& file,LHA_type first,LHA_type last,unsigned int spp,bool initialize,unsigned int percentage,Out_Of_Range_Policy_Type policy) {
     if (!spp || spp>64 || !percentage || percentage>100) throw std::invalid_argument("Invalid Trace analysis geometry/percentage");
+    const bool skip=policy==Out_Of_Range_Policy_Type::SKIP;
     TraceAnalysis result;std::ifstream input(file);
     if (!input) throw std::invalid_argument("Cannot open Trace: "+file);
     std::string text;uint64_t line=0,previous=0;
     // Validate the entire file before any physical initialization or Host I/O.
     while (std::getline(input,text)) {
-        auto r=Parse_trace_record(text,file,++line);Validate_trace_address(r,first,last,file,line);
+        auto r=Parse_trace_record(text,file,++line);
+        const bool skipped=skip && !Trace_address_in_range(r,first,last);
+        if (!skipped) Validate_trace_address(r,first,last,file,line);
         if (r.Time<previous) throw std::invalid_argument("Trace time reversal: "+file+":"+std::to_string(line));
-        previous=r.Time;++result.Requests;if(r.Write)++result.Writes;else ++result.Reads;
+        previous=r.Time;
+        if (skipped) { ++result.Skipped; continue; }
+        ++result.Requests;if(r.Write)++result.Writes;else ++result.Reads;
     }
     if (!result.Requests) throw std::invalid_argument("Empty Trace: "+file);
     if (!initialize) return result;
     const uint64_t limit=result.Requests*percentage/100;
     input.clear();input.seekg(0);line=0;
+    uint64_t kept=0;
     std::unordered_map<uint64_t,uint64_t> written;
-    while (line<limit && std::getline(input,text)) {
-        auto r=Parse_trace_record(text,file,++line);uint64_t lba=Validate_trace_address(r,first,last,file,line);
+    while (kept<limit && std::getline(input,text)) {
+        auto r=Parse_trace_record(text,file,++line);
+        if (skip && !Trace_address_in_range(r,first,last)) continue;
+        ++kept;uint64_t lba=Validate_trace_address(r,first,last,file,line);
         unsigned remaining=r.Sectors;
         while (remaining) {
             const auto page=lba/spp;const unsigned offset=lba%spp,count=std::min(remaining,spp-offset);

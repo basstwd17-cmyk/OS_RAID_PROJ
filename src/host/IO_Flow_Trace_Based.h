@@ -20,7 +20,8 @@ public:
 						HostInterface_Types SSD_device_type, PCIe_Root_Complex *pcie_root_complex, SATA_HBA *sata_hba,
 						bool enabled_logging, sim_time_type logging_period, std::string logging_file_path,
 						const std::string& trace_directory = "", const std::string& extension = ".trace",
-						unsigned int seed = 1, uint64_t gap_ns = 1);
+						unsigned int seed = 1, uint64_t gap_ns = 1,
+						Out_Of_Range_Policy_Type out_of_range_policy = Out_Of_Range_Policy_Type::ERROR_STOP);
 	~IO_Flow_Trace_Based();
 	TraceAnalysis Analyze_input(unsigned int sectors_per_page, bool initialize) const;
 	Host_IO_Request *Generate_next_request();
@@ -43,6 +44,11 @@ private:
 	uint64_t pool_gap_ns = 1;
 	TracePool pool;
 	void Prepare_pool_request();
+	Out_Of_Range_Policy_Type out_of_range_policy;
+	uint64_t skipped_requests_in_file = 0;
+	bool Skips_trace_line(const std::string& line) const;
+	// Reads the next replayable record into current_trace_line; false at end of file.
+	bool Read_trace_line();
 	Trace_Time_Unit time_unit;
 	unsigned int percentage_to_be_simulated;
 	std::string trace_file_path;

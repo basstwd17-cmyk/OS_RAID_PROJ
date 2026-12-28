@@ -13,10 +13,12 @@ IO_Flow_Trace_Based::IO_Flow_Trace_Based(const sim_object_id_type &name, uint16_
 										 uint16_t nvme_submission_queue_size, uint16_t nvme_completion_queue_size, IO_Flow_Priority_Class::Priority priority_class, double initial_occupancy_ratio,
 										 std::string trace_file_path, Trace_Time_Unit time_unit, unsigned int total_replay_count, unsigned int percentage_to_be_simulated,
 										 HostInterface_Types SSD_device_type, PCIe_Root_Complex *pcie_root_complex, SATA_HBA *sata_hba,
-										 bool enabled_logging, sim_time_type logging_period, std::string logging_file_path, const std::string& trace_directory, const std::string& extension, unsigned int seed, uint64_t gap_ns) : IO_Flow_Base(name, flow_id, start_lsa_on_device, end_lsa_on_device, io_queue_id, nvme_submission_queue_size, nvme_completion_queue_size, priority_class, 0, initial_occupancy_ratio, 0, SSD_device_type, pcie_root_complex, sata_hba, enabled_logging, logging_period, logging_file_path),
+										 bool enabled_logging, sim_time_type logging_period, std::string logging_file_path, const std::string& trace_directory, const std::string& extension, unsigned int seed, uint64_t gap_ns, Out_Of_Range_Policy_Type out_of_range_policy) : IO_Flow_Base(name, flow_id, start_lsa_on_device, end_lsa_on_device, io_queue_id, nvme_submission_queue_size, nvme_completion_queue_size, priority_class, 0, initial_occupancy_ratio, 0, SSD_device_type, pcie_root_complex, sata_hba, enabled_logging, logging_period, logging_file_path),
 																									  trace_file_path(trace_file_path), time_unit(time_unit), total_replay_no(total_replay_count), percentage_to_be_simulated(percentage_to_be_simulated),
-																									  replay_counter(1), repeat_until_eol(total_replay_count == 0), total_requests_in_file(0), time_offset(0)
+																									  replay_counter(1), repeat_until_eol(total_replay_count == 0), total_requests_in_file(0), time_offset(0), out_of_range_policy(out_of_range_policy)
 {
+	if (!trace_directory.empty() && out_of_range_policy == Out_Of_Range_Policy_Type::SKIP)
+		throw std::invalid_argument("Out_Of_Range_Policy=SKIP supports File_Path only, not Trace_Directory");
 	pool_enabled = !trace_directory.empty();
 	pool_seed = seed;
 	pool_gap_ns = gap_ns;
@@ -43,6 +45,15 @@ IO_Flow_Trace_Based::~IO_Flow_Trace_Based()
 void IO_Flow_Trace_Based::Report_results_in_XML(std::string prefix, Utils::XmlWriter& xmlwriter)
 {
 	IO_Flow_Base::Report_results_in_XML(prefix, xmlwriter);
+	if (out_of_range_policy == Out_Of_Range_Policy_Type::SKIP) {
+		xmlwriter.Write_open_tag(prefix + ".TraceAddressFilter");
+		xmlwriter.Write_attribute_string("Flow_ID", ID());
+		xmlwriter.Write_attribute_string("Out_Of_Range_Policy", "SKIP");
+		xmlwriter.Write_attribute_string("File_Requests", std::to_string(uint64_t(total_requests_in_file) + skipped_requests_in_file));
+		xmlwriter.Write_attribute_string("Kept_Requests", std::to_string(total_requests_in_file));
+		xmlwriter.Write_attribute_string("Skipped_Requests", std::to_string(skipped_requests_in_file));
+		xmlwriter.Write_close_tag();
+	}
 	if (!pool_enabled) return;
 	auto escaped = [](const std::string& value) {
 		std::string result;
@@ -71,7 +82,26 @@ TraceAnalysis IO_Flow_Trace_Based::Analyze_input(unsigned int spp, bool initiali
         if (initialize) throw std::invalid_argument("Trace read initialization requires a finite single-file flow; Trace_Directory is unsupported with this option");
         return TraceAnalysis();
     }
-    return Analyze_trace(trace_file_path,start_lsa_on_device,end_lsa_on_device,spp,initialize,percentage_to_be_simulated);
+    return Analyze_trace(trace_file_path,start_lsa_on_device,end_lsa_on_device,spp,initialize,percentage_to_be_simulated,out_of_range_policy);
+}
+
+bool IO_Flow_Trace_Based::Skips_trace_line(const std::string& line) const
+{
+	return out_of_range_policy == Out_Of_Range_Policy_Type::SKIP
+		&& !Trace_address_in_range(Parse_trace_record(line, trace_file_path, 0), start_lsa_on_device, end_lsa_on_device);
+}
+
+bool IO_Flow_Trace_Based::Read_trace_line()
+{
+	std::string trace_line;
+	while (std::getline(trace_file, trace_line)) {
+		Utils::Helper_Functions::Remove_cr(trace_line);
+		if (Skips_trace_line(trace_line)) continue;
+		current_trace_line.clear();
+		Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
+		return true;
+	}
+	return false;
 }
 
 Host_IO_Request *IO_Flow_Trace_Based::Generate_next_request()
@@ -145,6 +175,10 @@ void IO_Flow_Trace_Based::Start_simulation()
 		{
 			break;
 		}
+		if (Skips_trace_line(trace_line)) {
+			skipped_requests_in_file++;
+			continue;
+		}
 		total_requests_in_file++;
         if (Initialization_scan_record) {
             LHA_type address = std::strtoull(current_trace_line[ASCIITraceAddressColumn].c_str(), &pEnd, 0);
@@ -168,6 +202,9 @@ void IO_Flow_Trace_Based::Start_simulation()
 		PRINT_ERROR("Input trace file contains no valid requests: " << trace_file_path)
 	}
 	PRINT_MESSAGE("Trace file: " << trace_file_path << " seems healthy");
+	if (out_of_range_policy == Out_Of_Range_Policy_Type::SKIP) {
+		PRINT_MESSAGE("[TRACE_RANGE] No address folding. Kept " << total_requests_in_file << " requests, skipped " << skipped_requests_in_file << " out-of-range requests");
+	}
 
 	if (repeat_until_eol)
 	{
@@ -190,9 +227,7 @@ void IO_Flow_Trace_Based::Start_simulation()
     }
 	trace_file.open(trace_file_path);
 	current_trace_line.clear();
-	std::getline(trace_file, trace_line);
-	Utils::Helper_Functions::Remove_cr(trace_line);
-	Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
+	Read_trace_line();
 	Simulator->Register_sim_event(std::strtoll(current_trace_line[ASCIITraceTimeColumn].c_str(), &pEnd, 10), this, nullptr, 0, false);
 }
 
@@ -225,23 +260,14 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 	}
 	if (repeat_until_eol || STAT_generated_request_count < total_requests_to_be_generated)
 	{
-		std::string trace_line;
-		if (std::getline(trace_file, trace_line))
-		{
-			Utils::Helper_Functions::Remove_cr(trace_line);
-			current_trace_line.clear();
-			Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
-		}
-		else
+		if (!Read_trace_line())
 		{
 			trace_file.close();
 			trace_file.open(trace_file_path);
 			replay_counter++;
 			time_offset = Simulator->Time();
-			std::getline(trace_file, trace_line);
-			Utils::Helper_Functions::Remove_cr(trace_line);
 			current_trace_line.clear();
-			Utils::Helper_Functions::Tokenize(trace_line, ASCIILineDelimiter, current_trace_line);
+			Read_trace_line();
 			if (!repeat_until_eol) {
 				PRINT_MESSAGE("* Replay round " << replay_counter << " of " << total_replay_no << " started for " << ID())
 			}
@@ -298,6 +324,10 @@ void IO_Flow_Trace_Based::Execute_simulator_event(MQSimEngine::Sim_Event *)
 		if (line_splitted.size() != ASCIIItemsPerLine)
 		{
 			break;
+		}
+		if (Skips_trace_line(trace_line)) {
+			++statistics_line;
+			continue;
 		}
 		sim_time_type prev_time = last_request_arrival_time;
 		last_request_arrival_time = std::strtoull(line_splitted[ASCIITraceTimeColumn].c_str(), &pEnd, 10);

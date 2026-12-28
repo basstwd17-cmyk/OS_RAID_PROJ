@@ -432,6 +432,9 @@ void IO_Flow_Parameter_Set_Trace_Based::XML_serialize(Utils::XmlWriter& xmlwrite
 	val = std::to_string(Percentage_To_Be_Executed);
 	xmlwriter.Write_attribute_string(attr, val);
 
+	xmlwriter.Write_attribute_string("Out_Of_Range_Policy",
+		Out_Of_Range_Policy == Host_Components::Out_Of_Range_Policy_Type::SKIP ? "SKIP" : "ERROR");
+
 	attr = "Relay_Count";
 	val = std::to_string(Relay_Count);
 	xmlwriter.Write_attribute_string(attr, val);
@@ -468,6 +471,16 @@ void IO_Flow_Parameter_Set_Trace_Based::XML_deserialize(rapidxml::xml_node<> *no
 			} else if (strcmp(param->name(), "Percentage_To_Be_Executed") == 0) {
 				std::string val = param->value();
 				Percentage_To_Be_Executed = std::stoi(val);
+			} else if (strcmp(param->name(), "Out_Of_Range_Policy") == 0) {
+				std::string val = param->value();
+				std::transform(val.begin(), val.end(), val.begin(), ::toupper);
+				if (val == "ERROR") {
+					Out_Of_Range_Policy = Host_Components::Out_Of_Range_Policy_Type::ERROR_STOP;
+				} else if (val == "SKIP") {
+					Out_Of_Range_Policy = Host_Components::Out_Of_Range_Policy_Type::SKIP;
+				} else {
+					PRINT_ERROR("Out_Of_Range_Policy must be ERROR or SKIP. Address folding is not supported")
+				}
 			} else if (strcmp(param->name(), "Trace_Directory") == 0) {
 				Trace_Directory = param->value();
 			} else if (strcmp(param->name(), "Trace_Extension") == 0) {

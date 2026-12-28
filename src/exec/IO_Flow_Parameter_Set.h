@@ -69,6 +69,8 @@ public:
 	int Percentage_To_Be_Executed;
 	int Relay_Count;//Positive: fixed replay count; zero: repeat until EOL
 	Trace_Time_Unit Time_Unit;
+	// Requests outside the flow's logical range are never folded: ERROR stops, SKIP drops them.
+	Host_Components::Out_Of_Range_Policy_Type Out_Of_Range_Policy = Host_Components::Out_Of_Range_Policy_Type::ERROR_STOP;
 	
 	void XML_serialize(Utils::XmlWriter& xmlwriter);
 	void XML_deserialize(rapidxml::xml_node<> *node);

@@ -13,6 +13,8 @@
 #include "NVM_Transaction_Flash_RD.h"
 #include "NVM_Transaction_Flash_WR.h"
 
+namespace Utils { class State_Archive; }
+
 namespace SSD_Components
 {
 #define MAKE_TABLE_INDEX(LPN,STREAM)
@@ -88,7 +90,9 @@ namespace SSD_Components
 		
 		bool Is_dirty(const stream_id_type streamID, const LPA_type lpa);
 		void Make_clean(const stream_id_type streamID, const LPA_type lpa);
+		void Archive_state(Utils::State_Archive& archive); // Device_State.cpp
 	private:
+		friend class Address_Mapping_Unit_Page_Level;
 		std::unordered_map<LPA_type, CMTSlotType*> addressMap;
 		std::list<std::pair<LPA_type, CMTSlotType*>> lruList;
 		unsigned int capacity;
@@ -179,6 +183,8 @@ namespace SSD_Components
 			double Overprovisioning_ratio, CMT_Sharing_Mode sharing_mode = CMT_Sharing_Mode::SHARED, bool fold_large_addresses = true);
 		~Address_Mapping_Unit_Page_Level();
         void Initialize_trace_page(stream_id_type stream, LPA_type lpa, page_status_type mask);
+		void Archive_state(Utils::State_Archive& archive); // Device_State.cpp
+		void Check_state_consistency() const; // every mapped page matches its physical page, and no valid page is unmapped
 		void Setup_triggers();
 		void Start_simulation();
 		void Validate_simulation_config();

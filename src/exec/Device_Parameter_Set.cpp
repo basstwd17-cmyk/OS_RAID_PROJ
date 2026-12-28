@@ -310,6 +310,8 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
     xmlwriter.Write_attribute_string("SWANS_TEC_Scope", SWANS_TEC_Scope);
 	xmlwriter.Write_attribute_string("End_of_Life_Mode", End_of_Life_Mode);
 	xmlwriter.Write_attribute_string("Unmapped_Read_Policy", Unmapped_Read_Policy);
+	xmlwriter.Write_attribute_string("Initial_Device_State_File", Initial_Device_State_File);
+	xmlwriter.Write_attribute_string("Final_Device_State_File", Final_Device_State_File);
 	xmlwriter.Write_attribute_string("End_of_Life_TEC_Threshold_Percent", std::to_string(End_of_Life_TEC_Threshold_Percent));
 	val = std::to_string(End_of_Life_Threshold);
 	xmlwriter.Write_attribute_string(attr, val);
@@ -688,6 +690,13 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
                 const std::string value=param->value();
                 if(value!="true" && value!="false")throw std::invalid_argument("Invalid Trace_Read_Initialization_Enabled");
                 Trace_Read_Initialization_Enabled=value=="true";
+			} else if (strcmp(param->name(), "Initial_Device_State_File") == 0
+				|| strcmp(param->name(), "Final_Device_State_File") == 0) {
+				std::string path = param->value();
+				const char* blank = " \t\r\n";
+				path.erase(0, path.find_first_not_of(blank));
+				path.erase(path.find_last_not_of(blank) + 1);
+				(param->name()[0] == 'I' ? Initial_Device_State_File : Final_Device_State_File) = path;
 			} else if (strcmp(param->name(), "End_of_Life_Mode") == 0) {
 				End_of_Life_Mode = param->value();
 			} else if (strcmp(param->name(), "Unmapped_Read_Policy") == 0) {

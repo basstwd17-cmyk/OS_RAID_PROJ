@@ -6,6 +6,8 @@
 #include "zone_directory.h"
 #include "wear_metric.h"
 
+namespace Utils { class State_Archive; }
+
 namespace RAID_Policy {
 
 class WearLevelingPolicy
@@ -51,6 +53,7 @@ public:
 	double Critical_threshold() const { return th_critical_write_units; }
 	uint64_t Balance_unit_bytes() const { return balance_unit_bytes; }
 	uint64_t Actual_write_bytes(unsigned int ssd_id) const;
+	void Archive_state(Utils::State_Archive& archive); // Device_State.cpp
 	uint64_t Observed_host_write_bytes(unsigned int ssd_id) const;
 	uint64_t Observed_migration_write_bytes(unsigned int ssd_id) const;
 	uint64_t Total_actual_write_bytes() const;
