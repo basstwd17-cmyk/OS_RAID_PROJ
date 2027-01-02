@@ -3,6 +3,8 @@
 #include "../ssd/Device_Lifecycle_Monitor.h"
 #include <algorithm>
 #include <cmath>
+#include <iostream>
+#include <sstream>
 #include <set>
 Device_Parameter_Set::Device_Parameter_Set()
 	: Seed(123),
@@ -412,6 +414,8 @@ void Device_Parameter_Set::XML_serialize(Utils::XmlWriter& xmlwriter)
 	attr = "SSD_Count";
 	val = std::to_string(SSD_Count);
 	xmlwriter.Write_attribute_string(attr, val);     // SSD 개수
+	if (!Per_SSD_Overprovisioning_Ratio.empty())
+		xmlwriter.Write_attribute_string("Per_SSD_Overprovisioning_Ratio", Per_SSD_Overprovisioning_Ratio);
 
 	attr = "Stripe_Unit_LBA";
 	val = std::to_string(Stripe_Unit_LBA);
@@ -802,6 +806,8 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 			} else if (strcmp(param->name(), "SSD_Count") == 0) {
 				std::string val = param->value();
 				SSD_Count = std::stoul(val);
+			} else if (strcmp(param->name(), "Per_SSD_Overprovisioning_Ratio") == 0) {
+				Per_SSD_Overprovisioning_Ratio = param->value();
 			} else if (strcmp(param->name(), "Stripe_Unit_LBA") == 0) {
 				std::string val = param->value();
 				Stripe_Unit_LBA = std::stoul(val);
@@ -925,5 +931,30 @@ void Device_Parameter_Set::XML_deserialize(rapidxml::xml_node<> *node)
 	catch (const std::exception& e)
 	{
 		throw std::invalid_argument(std::string("Device_Parameter_Set: ") + e.what());
+	}
+}
+
+// Same logical capacity, different number of physical blocks: blocks = logical / (1 - OP), rounded to whole blocks.
+void Device_Parameter_Set::Apply_per_ssd_overprovisioning(std::vector<Device_Parameter_Set>& configs) const
+{
+	if (Per_SSD_Overprovisioning_Ratio.empty()) return;
+	if (!Initial_Device_State_File.empty() || !Final_Device_State_File.empty())
+		throw std::invalid_argument("Per_SSD_Overprovisioning_Ratio does not support saved device states");
+	std::vector<double> ratios;
+	std::stringstream list(Per_SSD_Overprovisioning_Ratio);
+	for (std::string item; std::getline(list, item, ',');) ratios.push_back(std::stod(item));
+	if (ratios.size() != configs.size())
+		throw std::invalid_argument("Per_SSD_Overprovisioning_Ratio needs one value per SSD");
+	const double logical_blocks = Flash_Parameters.Block_No_Per_Plane * (1.0 - Overprovisioning_Ratio);
+	for (size_t i = 0; i < configs.size(); ++i) {
+		if (!(ratios[i] > End_of_Life_Threshold && ratios[i] < 1.0))
+			throw std::invalid_argument("Per_SSD_Overprovisioning_Ratio values must be above End_of_Life_Threshold and below 1");
+		if (ratios[i] != Overprovisioning_Ratio) {
+			const unsigned int blocks = static_cast<unsigned int>(std::lround(logical_blocks / (1.0 - ratios[i])));
+			configs[i].Flash_Parameters.Block_No_Per_Plane = blocks;
+			configs[i].Overprovisioning_Ratio = 1.0 - logical_blocks / blocks;
+		}
+		std::cout << "[SSD_OP] SSD=" << i << " BlocksPerPlane=" << configs[i].Flash_Parameters.Block_No_Per_Plane
+			<< " OP=" << configs[i].Overprovisioning_Ratio << " LogicalBlocksPerPlane=" << logical_blocks << std::endl;
 	}
 }

@@ -69,6 +69,10 @@ public:
 	SSD_Components::ONFI_Protocol Flash_Comm_Protocol;
 	Flash_Parameter_Set Flash_Parameters;
 	unsigned int SSD_Count; // Number of SSDs in the virtual RAID device
+	// Optional comma list, one OP ratio per SSD (for example 0.20,0.20,0.30,0.30). Logical capacity stays that of
+	// Block_No_Per_Plane and Overprovisioning_Ratio; only the physical blocks per plane change. Empty = all SSDs equal.
+	std::string Per_SSD_Overprovisioning_Ratio;
+	void Apply_per_ssd_overprovisioning(std::vector<Device_Parameter_Set>& configs) const;
 	unsigned int Stripe_Unit_LBA; // Stripe unit size in LBA units
 	bool SWANS_Enabled;
 	bool SWANS_Reserve_Zone_Enabled = false; // XML: op_zone_migration (legacy name remains supported)

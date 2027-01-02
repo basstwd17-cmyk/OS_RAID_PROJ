@@ -110,6 +110,7 @@ RAID_Device::RAID_Device(Device_Parameter_Set* parameters, std::vector<IO_Flow_P
 	ssd_count = parameters->SSD_Count > 0 ? parameters->SSD_Count : 1;  // SSD 개수 저장
 	stripe_unit_lba = parameters->Stripe_Unit_LBA;  // 스트라이프 크기 저장
 	ssd_configs = std::vector<Device_Parameter_Set>(ssd_count, *parameters);
+	parameters->Apply_per_ssd_overprovisioning(ssd_configs);
 	ssds.reserve(ssd_count);  // SSD 개수만큼 메모리 할당
 	for (unsigned int i = 0; i < ssd_count; i++) {  // SSD 개수만큼 반복
 		ssds.push_back(new SSD_Device(&ssd_configs[i], io_flows, "SSDDevice_" + std::to_string(i))); // 각 SSD는 SSDDevice_i 이름으로 생성
