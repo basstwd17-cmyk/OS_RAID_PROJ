@@ -54,6 +54,7 @@ public:
 	page_status_type Resolve_host_page_write(const io_request_id_type& id, ZoneResolveResult& resolved) const;
 	void Notify_host_page_completed(const io_request_id_type& id, LHA_type destination_lba);
 	void Notify_host_completed(const io_request_id_type& id);
+	void Notify_host_dispatched(const io_request_id_type& id);
 	void Force_finish(const std::string& reason = "TARGET_CHANGED");
 	std::function<void(uint64_t, const std::string&)> Lazy_forced;
 	const MigrationOp* Active_lazy_migration() const { return lazy.Active ? &lazy.Task.Op : nullptr; }
@@ -63,6 +64,11 @@ public:
 	uint64_t Lazy_handoff_drains() const { return lazy_handoff_drains; }
 	uint64_t Lazy_cold_write_drains() const { return lazy_cold_write_drains; }
 	uint64_t Lazy_remaining_pages() const;
+	// Number of the active lazy migration; 0 when none is active.
+	uint64_t Active_lazy_generation() const { return lazy.Active ? lazy_generation : 0; }
+	// The same number for a host write that this migration sends to the target SSD; otherwise 0.
+	uint64_t Lazy_write_generation(uint64_t zone_id) const
+	{ return lazy.Active && !lazy.Cold && zone_id == lazy.Task.Op.Hot_zone ? lazy_generation : 0; }
 	// A migration copy is issued one at a time per task.  The controller uses
 	// this to wait for the completion callback instead of continuously polling
 	// the simulator while flash I/O is in flight.
@@ -114,12 +120,15 @@ private:
 		std::map<unsigned int, page_status_type> Host_page_masks;
 		uint64_t Preserved_sectors = 0;
 		std::deque<unsigned int> Pending_host_discards;
+		std::map<unsigned int, io_request_id_type> Host_inflight_pages;
 		std::vector<StripeCopyPlan> Runs;
 		size_t Run_index = 0;
 		io_request_id_type Copy_id, Host_id, Preparing_id;
 		std::deque<DeferredRequest> Requests;
 	};
 	LazyState lazy;
+	uint64_t lazy_generation = 0;
+	bool Lazy_hits_only_moved_pages(const SSD_Components::User_Request& request, const ZoneDirectory& directory) const;
 	uint64_t lazy_offloaded_pages = 0, lazy_copied_pages = 0;
 	uint64_t lazy_preserved_sectors = 0;
 	uint64_t lazy_handoff_drains = 0, lazy_cold_write_drains = 0;

@@ -44,7 +44,20 @@ namespace SSD_Components
 
 	void TSU_Base::handle_transaction_serviced_signal_from_PHY(NVM_Transaction_Flash* transaction)
 	{
-		//TSU does nothing. The generator of the transaction will handle it.
+		//The generator of the transaction handles it, except for one case. The write that waits for an update read can be
+		//in another channel, because the plane shift moves rewritten pages. The idle signal covers only the read's channel,
+		//so the write must be started here. Otherwise it waits until an unrelated transaction wakes up its channel.
+		if (transaction->Type != Transaction_Type::READ || transaction->Source == Transaction_Source_Type::GC_WL) {
+			return;
+		}
+		NVM_Transaction_Flash_WR* write = static_cast<NVM_Transaction_Flash_RD*>(transaction)->RelatedWrite;
+		if (write == NULL || write->Address.ChannelID == transaction->Address.ChannelID) {
+			return;
+		}
+		write->RelatedRead = NULL;
+		if (_NVMController->Get_channel_status(write->Address.ChannelID) == BusChannelStatus::IDLE) {
+			process_chip_requests(_NVMController->Get_chip(write->Address.ChannelID, write->Address.ChipID));
+		}
 	}
 
 	void TSU_Base::handle_channel_idle_signal(flash_channel_ID_type channelID)

@@ -125,6 +125,8 @@ namespace SSD_Components
 		bool Is_having_ongoing_program(const NVM::FlashMemory::Physical_Page_Address& block_address);//Cheks if block has any ongoing program request
 		bool Is_page_valid(Block_Pool_Slot_Type* block, flash_page_ID_type page_id);//Make the page invalid in the block bookkeeping record
 		uint64_t Get_total_block_count() const { return total_block_count; }
+		// Mean erase count per block (integer). Moves the plane allocation by one position per mean erase.
+		uint64_t Get_plane_shift() const { return total_erase_count / total_block_count; }
 		const TECWearSnapshot& Get_wear_snapshot() const;
 		// Also call after any future initial-wear injection.
 		void Invalidate_wear_snapshot() { tec_dirty = true; }
@@ -164,6 +166,7 @@ namespace SSD_Components
 		bool bad_block_retirement_enabled;
 		bool eol_reached;
 		uint64_t total_block_count;
+		uint64_t total_erase_count = 0;
 		uint64_t original_op_block_budget;
 		uint64_t bad_block_count;
 		std::vector<Retired_Block_Record> bad_block_pool;
