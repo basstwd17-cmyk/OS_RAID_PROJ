@@ -1199,7 +1199,7 @@ namespace SSD_Components
 
 	void Address_Mapping_Unit_Page_Level::allocate_plane_for_user_write(NVM_Transaction_Flash_WR* transaction)
 	{
-		LPA_type lpn = transaction->LPA;
+		LPA_type lpn = transaction->LPA + block_manager->Get_plane_shift();
 		NVM::FlashMemory::Physical_Page_Address& targetAddress = transaction->Address;
 		AddressMappingDomain* domain = domains[transaction->Stream_id];
 
@@ -1438,13 +1438,14 @@ namespace SSD_Components
 	PPA_type Address_Mapping_Unit_Page_Level::online_create_entry_for_reads(LPA_type lpa, const stream_id_type stream_id, NVM::FlashMemory::Physical_Page_Address& read_address, uint64_t read_sectors_bitmap)
 	{
 		AddressMappingDomain* domain = domains[stream_id];
+		const LPA_type plane_lpa = lpa + block_manager->Get_plane_shift();
 		switch (domain->PlaneAllocationScheme) {
 			//Static: Channel first
 			case Flash_Plane_Allocation_Scheme_Type::CWDP:
-				read_address.ChannelID = domain->Channel_ids[(unsigned int)(lpa % domain->Channel_no)];
-				read_address.ChipID = domain->Chip_ids[(unsigned int)((lpa / domain->Channel_no) % domain->Chip_no)];
-				read_address.DieID = domain->Die_ids[(unsigned int)((lpa / (domain->Channel_no * domain->Chip_no)) % domain->Die_no)];
-				read_address.PlaneID = domain->Plane_ids[(unsigned int)((lpa / (domain->Channel_no * domain->Chip_no * domain->Die_no)) % domain->Plane_no)];
+				read_address.ChannelID = domain->Channel_ids[(unsigned int)(plane_lpa % domain->Channel_no)];
+				read_address.ChipID = domain->Chip_ids[(unsigned int)((plane_lpa / domain->Channel_no) % domain->Chip_no)];
+				read_address.DieID = domain->Die_ids[(unsigned int)((plane_lpa / (domain->Channel_no * domain->Chip_no)) % domain->Die_no)];
+				read_address.PlaneID = domain->Plane_ids[(unsigned int)((plane_lpa / (domain->Channel_no * domain->Chip_no * domain->Die_no)) % domain->Plane_no)];
 				break;
 			case Flash_Plane_Allocation_Scheme_Type::CWPD:
 				read_address.ChannelID = domain->Channel_ids[(unsigned int)(lpa % domain->Channel_no)];

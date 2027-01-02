@@ -46,6 +46,7 @@ namespace SSD_Components
 	void Flash_Block_Manager_Base::Archive_state(State_Archive& archive)
 	{
 		const bool loading = archive.Loading();
+		if (loading) total_erase_count = 0;
 		for (unsigned int c = 0; c < channel_count; ++c) for (unsigned int w = 0; w < chip_no_per_channel; ++w)
 			for (unsigned int d = 0; d < die_no_per_chip; ++d) for (unsigned int p = 0; p < plane_no_per_die; ++p) {
 				PlaneBookKeepingType& plane = plane_manager[c][w][d][p];
@@ -59,6 +60,7 @@ namespace SSD_Components
 						archive.Bounded(block.Current_page_write_index, pages_no_per_block));
 					archive.Value(block.Invalid_page_count);
 					archive.Value(block.Erase_count);
+					if (loading) total_erase_count += block.Erase_count;
 					for (unsigned int i = 0; i < Block_Pool_Slot_Type::Page_vector_size; ++i)
 						archive.Value(block.Invalid_page_bitmap[i]);
 					archive.Value(block.Stream_id);
