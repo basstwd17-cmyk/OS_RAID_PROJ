@@ -583,6 +583,8 @@ void RAID_Controller::Submit(SSD_Components::User_Request* request)
 		metadata.Zone_id = part.Zone_id;
 		metadata.Type = sub_request->Type;
 		metadata.Submit_time = now;
+		if (metadata.Type == SSD_Components::UserRequestType::WRITE)
+			metadata.Lazy_generation = migration_executor.Lazy_write_generation(part.Zone_id);
 		subrequest_metadata_by_id[sub_request->ID] = metadata;
 
 		if (part.Disk_id < per_ssd_stats.size()) {
@@ -717,6 +719,7 @@ bool RAID_Controller::Has_inflight_user_io_on_migrating_zone() const
 	for (const auto& item : subrequest_metadata_by_id) {
 		const Sub_Request_Metadata& metadata = item.second;
 		if (!metadata.Is_background
+			&& (metadata.Lazy_generation == 0 || metadata.Lazy_generation != migration_executor.Active_lazy_generation())
 			&& metadata.Zone_id != std::numeric_limits<uint64_t>::max()
 			&& zone_directory.Is_migrating(metadata.Zone_id)) {
 			return true;
@@ -1121,7 +1124,11 @@ void RAID_Controller::Handle_swans_event()
 				swans_stats.Buffered_write_completions++;
 				Complete_buffered_user_request(replay[i].Request);
 			} else {
+				const io_request_id_type replay_id = replay[i].Request->ID;
 				Submit(replay[i].Request);
+				migration_executor.Notify_host_dispatched(replay_id);
+				if (on_demand && migration_executor.Has_inflight() && migration_executor.Buffered_count())
+					Schedule_swans_event(now + 1);
 			}
 		}
 

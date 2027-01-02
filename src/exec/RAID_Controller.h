@@ -152,6 +152,7 @@ private:
 		bool Is_background = false;
 		uint64_t Migration_task_index = 0;
 		bool Migration_is_write = false;
+		uint64_t Lazy_generation = 0;
 	};
 
 	struct Per_SSD_Stats

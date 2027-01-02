@@ -11,6 +11,7 @@ void MigrationExecutor::Lazy_start(const std::vector<MigrationTask>& tasks, Zone
         throw std::invalid_argument("ON_DEMAND requires one task and stripe = zone");
     lazy = LazyState();
     lazy.Active = true;
+    ++lazy_generation;
     lazy.Task = tasks.front();
     lazy.Page_sectors = directory.Block_unit_lba();
     if (!lazy.Page_sectors || lazy.Page_sectors > 64 || directory.Zone_size_lba() % lazy.Page_sectors)
@@ -61,13 +62,27 @@ page_status_type MigrationExecutor::Resolve_host_page_write(const io_request_id_
 
 void MigrationExecutor::Notify_host_page_completed(const io_request_id_type& id, LHA_type destination_lba)
 {
-    if (!lazy.Active || id != lazy.Host_id) return;
+    if (!lazy.Active || lazy.Cold || destination_lba < lazy.Target_lba) return;
     const unsigned int page = (destination_lba - lazy.Target_lba) / lazy.Page_sectors;
-    if (lazy.Host_page_masks.erase(page)) {
-        lazy.Moved[page] = true;
+    const auto it = lazy.Host_inflight_pages.find(page);
+    if (it != lazy.Host_inflight_pages.end() && it->second == id) {
+        lazy.Host_inflight_pages.erase(it);
         lazy.Pending_host_discards.push_back(page);
+        lazy.Host_discard_ready = true;
         ++lazy_offloaded_pages;
     }
+}
+
+void MigrationExecutor::Notify_host_dispatched(const io_request_id_type& id)
+{
+    if (!lazy.Active || id.empty() || lazy.Host_id != id) return;
+    for (const auto& p : lazy.Host_page_masks) {
+        lazy.Moved[p.first] = true;
+        lazy.Host_inflight_pages.emplace(p.first, id);
+    }
+    lazy.Host_page_masks.clear();
+    lazy.Host_id.clear();
+    lazy.Preserved_sectors = 0;
 }
 
 void MigrationExecutor::Notify_host_completed(const io_request_id_type& id)
@@ -91,11 +106,28 @@ void MigrationExecutor::Force_finish(const std::string& reason)
 uint64_t MigrationExecutor::Lazy_remaining_pages() const
 {
     if (!lazy.Active || lazy.Cold) return 0;
-    return std::count(lazy.Moved.begin(), lazy.Moved.end(), false) + lazy.Pending_host_discards.size();
+    return std::count(lazy.Moved.begin(), lazy.Moved.end(), false) + lazy.Pending_host_discards.size()
+        + lazy.Host_inflight_pages.size();
+}
+
+bool MigrationExecutor::Lazy_hits_only_moved_pages(const SSD_Components::User_Request& request, const ZoneDirectory& directory) const
+{
+    if (!lazy.Active || lazy.Cold) return false;
+    LHA_type lba = request.Start_LBA;
+    unsigned int remaining = request.SizeInSectors;
+    while (remaining) {
+        ZoneResolveResult r;
+        directory.Resolve(lba, r);
+        if (r.Zone_id != lazy.Task.Op.Hot_zone || !lazy.Moved[r.Zone_lba_offset / lazy.Page_sectors]) return false;
+        const unsigned int count = std::min<unsigned int>(remaining, lazy.Page_sectors - r.Zone_lba_offset % lazy.Page_sectors);
+        lba += count;
+        remaining -= count;
+    }
+    return true;
 }
 
 MigrationExecutor::InterceptResult MigrationExecutor::Lazy_intercept(SSD_Components::User_Request* request,
-    const std::vector<uint64_t>& zones, ZoneDirectory&, sim_time_type now)
+    const std::vector<uint64_t>& zones, ZoneDirectory& directory, sim_time_type now)
 {
     if (!request || !lazy.Active || !Intersects_inflight_zones(zones)) return InterceptResult::SUBMITTED;
     const bool cold = Hits_zone(lazy.Task.Op.Cold_zone, zones);
@@ -108,6 +140,8 @@ MigrationExecutor::InterceptResult MigrationExecutor::Lazy_intercept(SSD_Compone
         && (!cold || lazy.Task.Op.Reserve_zone != INVALID_ZONE_ID)
         && (!hot || (!lazy.Force && lazy.Phase == LazyPhase::IDLE
             && lazy.Host_id.empty() && lazy.Preparing_id.empty() && lazy.Requests.empty()))) return InterceptResult::SUBMITTED;
+    if (request->Type == SSD_Components::UserRequestType::WRITE && Lazy_hits_only_moved_pages(*request, directory))
+        return InterceptResult::SUBMITTED;
     if (lazy.Requests.size() >= buffer_limit_per_task) {
         ++backpressure_events;
         return InterceptResult::BACKPRESSURE;
@@ -322,6 +356,7 @@ void MigrationExecutor::Lazy_poll(ZoneDirectory& directory, const SubmitCopyFunc
             }
         }
     }
+    if (!lazy.Host_inflight_pages.empty()) return;
     // All pages are authoritative at the destination; no in-flight user I/O
     // remains (the controller drains it before polling). Rotate zone roles.
     directory.Swap_placement(lazy.Task.Op.Hot_zone, lazy.Target_zone);
